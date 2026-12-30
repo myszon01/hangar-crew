@@ -1,0 +1,57 @@
+{
+  "name": "java",
+  "version": "0.1.0",
+  "description": "Hangar Crew Java pack: Java and Kotlin-on-the-JVM developer, tester and reviewer roles for the crew-core build loop, and the Maven and Gradle conventions they follow.",
+  "author": {
+    "name": "myszon01"
+  },
+  "license": "MIT",
+  "repository": "https://github.com/myszon01/hangar-crew",
+  "keywords": [
+    "hangar-pack",
+    "hangar-crew",
+    "java",
+    "jvm",
+    "maven",
+    "gradle",
+    "tdd",
+    "subagents"
+  ],
+  "targets": [
+    "claude",
+    "opencode",
+    "pi",
+    "codex"
+  ],
+  "npm": {
+    "scope": "@myszon01"
+  },
+  "hangar": {
+    "requires": [
+      "crew-core"
+    ],
+    "roles": [
+      {
+        "name": "java-developer",
+        "fills": "owner",
+        "languages": [
+          "java"
+        ]
+      },
+      {
+        "name": "java-tester",
+        "fills": "tester",
+        "languages": [
+          "java"
+        ]
+      },
+      {
+        "name": "java-reviewer",
+        "fills": "reviewer",
+        "languages": [
+          "java"
+        ]
+      }
+    ]
+  }
+}

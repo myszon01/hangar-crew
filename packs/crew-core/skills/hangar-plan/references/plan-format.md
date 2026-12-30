@@ -567,7 +567,7 @@ Rollback: revert the branch; nothing is migrated.
         { "id": "T1.A1", "criterion": "Fields containing commas, quotes or newlines are quoted, with quotes doubled." },
         { "id": "T1.A2", "criterion": "An empty table produces only the header row." }
       ],
-      "test": { "command": "npx vitest run src/export/csv.test.ts" }
+      "test": { "command": "npx --no vitest run src/export/csv.test.ts" }
     },
     {
       "id": "T2",
@@ -579,7 +579,7 @@ Rollback: revert the branch; nothing is migrated.
       "acceptance": [
         { "id": "T2.A1", "criterion": "Clicking Download CSV saves report-<date>.csv with the visible rows." }
       ],
-      "test": { "command": "npx vitest run src/report/download.test.ts" }
+      "test": { "command": "npx --no vitest run src/report/download.test.ts" }
     },
     {
       "id": "T3",
@@ -589,7 +589,7 @@ Rollback: revert the branch; nothing is migrated.
       "description": "README only; no behaviour to test.",
       "dependsOn": ["T2"],
       "files": ["README.md"],
-      "test": { "command": "npx markdownlint-cli2 README.md" }
+      "test": { "command": "npx --no markdownlint-cli2 README.md" }
     }
   ]
 }
