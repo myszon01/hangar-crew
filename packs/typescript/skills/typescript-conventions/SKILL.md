@@ -27,14 +27,20 @@ One file or one test name, non-interactive, no watch mode, exit code 0 only when
 
 | runner | one file | one name |
 |--------|----------|----------|
-| vitest | `npx vitest run src/x.test.ts` | `npx vitest run -t "name"` |
-| jest | `npx jest src/x.test.ts` | `npx jest -t "name"` |
+| vitest | `npx --no vitest run src/x.test.ts` | `npx --no vitest run -t "name"` |
+| jest | `npx --no jest src/x.test.ts` | `npx --no jest -t "name"` |
 | node:test | `node --test test/x.test.mjs` (TypeScript: `node --test test/x.test.ts` where the project's Node strips types; older Node needs `--experimental-strip-types`) | `node --test --test-name-pattern="name" …` |
-| mocha | `npx mocha test/x.spec.ts` (with the project's `.mocharc`) | `npx mocha -g "name"` |
-| ava | `npx ava test/x.test.ts` | `npx ava -m "name"` |
+| mocha | `npx --no mocha test/x.spec.ts` (with the project's `.mocharc`) | `npx --no mocha -g "name"` |
+| ava | `npx --no ava test/x.test.ts` | `npx --no ava -m "name"` |
 
-Use the project's package manager in place of `npx` (`pnpm exec`, `yarn`, `bunx`) and keep its flags from
-`scripts.test`. Never pass `--watch`, `-u`/`--updateSnapshot`, `--passWithNoTests` or anything else that
+**Never run a bare `npx`**: when the package is not installed it downloads and
+runs code from the network without asking. Use the `package.json` script (`npm test -- src/x.test.ts`,
+`pnpm test …`), or a command that only runs installed packages: `npx --no vitest …`, `npm exec --no -- jest …`,
+`pnpm exec`, `yarn <bin>` (yarn 2+), `bun x --no-install`. Keep the flags from `scripts.test`.
+
+Test commands must not watch. Set `CI=true` in the command (`CI=true npm test -- …`) for runners that watch
+unless CI is set, such as `react-scripts test` and jest with `--watch` in its script; otherwise the run hangs
+until the timeout. Never pass `--watch`, `-u`/`--updateSnapshot`, `--passWithNoTests` or anything else that
 makes a run pass without running the tests.
 
 A test that only fails because a type does not exist yet is a compile error, not a red: under vitest, jest
@@ -44,8 +50,11 @@ Make the failing assertion about behaviour, and import the code the way the deve
 ## Type checks (for `checks`)
 
 Put the project's type check and lint in the plan's `checks`, not in a task's test command:
-`npx tsc --noEmit -p tsconfig.json` (or `scripts.typecheck`), and `scripts.lint` if there is one. They run
-once every task is done.
+`npx --no tsc --noEmit -p tsconfig.json` (or `scripts.typecheck`), and `scripts.lint` if there is one. They
+run once every task is done. With `incremental` or `composite` in `tsconfig.json`, `tsc` writes a
+`.tsbuildinfo` file, which counts as a change unless `.gitignore` hides it: pass `--incremental false` (not
+possible with `composite`), or point `tsBuildInfoFile` into an output folder, or have a person add
+`*.tsbuildinfo` to `.gitignore`.
 
 ## Run output
 

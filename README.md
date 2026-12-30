@@ -102,6 +102,9 @@ published yet.
 ⁴ agentic-bundle drops `tools` for Codex agents and writes no `sandbox_mode = "read-only"`, so on Codex the
 read-only roles rely on their instructions.
 
+Language packs have the same gaps: on Codex, `typescript-reviewer` gets no tool limit and no read-only
+sandbox, and on pi there are no roles at all, so no TypeScript reviewer (nor tester or developer) runs there.
+
 These gaps belong in agentic-bundle, not in workarounds here; they are tracked there.
 
 ## Known limits (later)
