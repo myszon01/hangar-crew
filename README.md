@@ -10,7 +10,8 @@ own in any of those agents; Agent Hangar lets you pick packs per project or per 
 |------|--------|--------------|
 | [`crew-core`](packs/crew-core) | 0.1.0 (unreleased) | `planner`, `tester`, `developer`, `reviewer` roles; `/plan` and `/build`; the `hangar-plan` skill |
 | [`typescript`](packs/typescript) | 0.1.0 (unreleased) | `typescript-developer`, `typescript-tester`, `typescript-reviewer` roles; the `typescript-conventions` skill. Needs crew-core |
-| `java`, `terraform` | next | language roles and conventions for the developer, tester and reviewer |
+| [`java`](packs/java) | 0.1.0 (unreleased) | `java-developer`, `java-tester`, `java-reviewer` roles; the `java-conventions` skill (Maven and Gradle). Needs crew-core |
+| `terraform` | next | infrastructure roles and conventions for the developer, tester and reviewer |
 | `python`, `go` | planned | |
 | research, writing, data, ops, personal knowledge | later | non-coding packs |
 
@@ -104,8 +105,9 @@ published yet.
 ⁴ agentic-bundle drops `tools` for Codex agents and writes no `sandbox_mode = "read-only"`, so on Codex the
 read-only roles rely on their instructions.
 
-Language packs have the same gaps: on Codex, `typescript-reviewer` gets no tool limit and no read-only
-sandbox, and on pi there are no roles at all, so no TypeScript reviewer (nor tester or developer) runs there.
+Language packs have the same gaps: on Codex, `typescript-reviewer` and `java-reviewer` get no tool limit and
+no read-only sandbox, and on pi there are no roles at all, so no language pack's reviewer (nor tester or
+developer) runs there.
 
 These gaps belong in agentic-bundle, not in workarounds here; they are tracked there.
 

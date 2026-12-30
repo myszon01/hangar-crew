@@ -14,8 +14,8 @@ const WRITE_TOOLS = ['write', 'edit', 'bash'];
 // Roles that must not change anything: their allowlist is enforced by the agent, not just their wording.
 const READ_ONLY = new Set(['planner', 'reviewer']);
 
-test('there are the crew-core and typescript packs', () => {
-  for (const p of ['crew-core', 'typescript']) assert.ok(packs.includes(p), p);
+test('there are the crew-core, typescript and java packs', () => {
+  for (const p of ['crew-core', 'typescript', 'java']) assert.ok(packs.includes(p), p);
 });
 
 for (const pack of packs) {
@@ -71,26 +71,41 @@ test('crew-core: the roles /plan and /build delegate to exist', async () => {
   assert.doesNotMatch(commands.get('build'), /`H (approve|intervene)/, 'agents never approve or intervene');
 });
 
-test('typescript: one role per slot but planner, it builds on crew-core, and a plan can use its roles', async () => {
-  const bundle = await loadBundle(path.join(root, 'typescript'));
-  const { requires, roles } = bundle.manifest.hangar;
-  assert.deepEqual(requires, ['crew-core']);
-  assert.deepEqual(roles.map((r) => `${r.name}:${r.fills}`).sort(),
-    ['typescript-developer:owner', 'typescript-reviewer:reviewer', 'typescript-tester:tester']);
-  for (const r of roles) assert.deepEqual(r.languages, ['typescript', 'javascript']);
-  assert.deepEqual(bundle.skills.map((s) => s.name), ['typescript-conventions']);
-  const skill = readFileSync(path.join(root, 'typescript/skills/typescript-conventions/SKILL.md'), 'utf8');
-  assert.doesNotMatch(skill.replaceAll('npx --no', ''), /`npx /, 'the skill never shows a bare npx');
-  for (const must of [/CI=true/, /--incremental false/, /\.tsbuildinfo/]) assert.match(skill, must);
-  for (const agent of bundle.agents) {
-    assert.match(agent.body, /`typescript-conventions` skill/, `${agent.name} reads the conventions`);
-    assert.match(agent.body, /crew-core/, `${agent.name} keeps crew-core's rules`);
-    assert.doesNotMatch(agent.body.replaceAll('npx --no', ''), /`npx /, `${agent.name}: no bare npx`);
+const LANGUAGE_PACKS = {
+  typescript: { languages: ['typescript', 'javascript'], skill: 'typescript-conventions', must: [/CI=true/, /--incremental false/, /\.tsbuildinfo/] },
+  java: { languages: ['java'], skill: 'java-conventions', must: [/\.\/mvnw/, /\.\/gradlew/, /--offline/, /--rerun/, /failIfNoSpecifiedTests/, /Tests run: 0/, /failsafe\.failIfNoSpecifiedTests/, /Never `-q`/, /target\/surefire-reports/, /build\/test-results\/test/] },
+};
+
+for (const [name, want] of Object.entries(LANGUAGE_PACKS)) {
+  test(`${name}: one role per slot but planner, it builds on crew-core, and a plan can use its roles`, async () => {
+    const bundle = await loadBundle(path.join(root, name));
+    const { requires, roles } = bundle.manifest.hangar;
+    assert.deepEqual(requires, ['crew-core']);
+    assert.deepEqual(roles.map((r) => `${r.name}:${r.fills}`).sort(),
+      [`${name}-developer:owner`, `${name}-reviewer:reviewer`, `${name}-tester:tester`]);
+    for (const r of roles) assert.deepEqual(r.languages, want.languages);
+    assert.deepEqual(bundle.skills.map((s) => s.name), [want.skill]);
+    const skill = readFileSync(path.join(root, name, 'skills', want.skill, 'SKILL.md'), 'utf8');
+    for (const must of want.must) assert.match(skill, must);
+    if (name === 'java') assert.doesNotMatch(skill, /mvnw -q|mvn -q/, 'a quiet Maven run hides whether tests ran');
+    for (const agent of bundle.agents) {
+      assert.match(agent.body, new RegExp(`\`${want.skill}\` skill`), `${agent.name} reads the conventions`);
+      assert.match(agent.body, /crew-core/, `${agent.name} keeps crew-core's rules`);
+    }
+    const plan = demoPlan({ packs: ['crew-core', name] });
+    Object.assign(plan.tasks[0], { owner: `${name}-developer`, tester: `${name}-tester`, reviewer: `${name}-reviewer` });
+    const pack = readPack(path.join(root, name));
+    assert.deepEqual(checkPlan(plan, { packs: [pack] }).errors, []);
+    Object.assign(plan.tasks[0], { owner: `${name}-tester` });
+    assert.match(checkPlan(plan, { packs: [pack] }).errors.join(), new RegExp(`${name}-tester`), 'a tester cannot own a task');
+  });
+}
+
+test('no prompt, skill or spec example runs a bare npx (it downloads missing packages)', () => {
+  const files = [...readdirSync(root, { recursive: true }).filter((f) => f.endsWith('.md')).map((f) => path.join(root, f)),
+    fileURLToPath(new URL('../docs/plan-format.md', import.meta.url))];
+  for (const f of files) {
+    const text = readFileSync(f, 'utf8').replaceAll('npx --no', '');
+    assert.doesNotMatch(text, /[`"]npx /, f);
   }
-  const plan = demoPlan({ packs: ['crew-core', 'typescript'] });
-  Object.assign(plan.tasks[0], { owner: 'typescript-developer', tester: 'typescript-tester', reviewer: 'typescript-reviewer' });
-  const pack = readPack(path.join(root, 'typescript'));
-  assert.deepEqual(checkPlan(plan, { packs: [pack] }).errors, []);
-  Object.assign(plan.tasks[0], { owner: 'typescript-tester' });
-  assert.match(checkPlan(plan, { packs: [pack] }).errors.join(), /typescript-tester/, 'a tester cannot own a task');
 });

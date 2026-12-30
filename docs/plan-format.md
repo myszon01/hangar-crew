@@ -348,8 +348,8 @@ Flags that write a report, for common runners (`{report}` as above):
 | node:test | `--test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination="{report}/junit.xml"` |
 | vitest | `--reporter=default --reporter=junit --outputFile.junit="{report}/junit.xml"` |
 | jest (with `jest-junit` installed) | `--reporters=default --reporters=jest-junit`, with `JEST_JUNIT_OUTPUT_DIR="{report}"` and `JEST_JUNIT_ADD_FILE_ATTRIBUTE=true` set in the command |
-| Maven Surefire / Failsafe | `-Dsurefire.reportsDirectory="{report}"` / `-Dfailsafe.reportsDirectory="{report}"` |
-| Gradle | none: `"report": { "format": "junit", "path": "build/test-results/test" }` |
+| Maven Surefire / Failsafe | none (`-Dsurefire.reportsDirectory` is ignored): `"path": "target/surefire-reports"` / `"target/failsafe-reports"` |
+| Gradle | none: `"path": "build/test-results/test"` |
 | pytest | `--junitxml="{report}/junit.xml"` |
 | go test | through `gotestsum --junitfile "{report}/junit.xml"` |
 
