@@ -3,7 +3,8 @@
 // Run `node hangar.mjs help` for the commands. Exit codes: 0 done or proven, 1 not proven or rejected,
 // 2 usage or plan error (nothing recorded), 3 the task was escalated to a person.
 
-import { mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
@@ -136,26 +137,71 @@ async function runAndWatch(ctx, command, { cwd = '.', timeoutSeconds = 600, log 
   } };
 }
 
+/** Files a runner leaves next to its XML in its own report folder (Surefire's .txt, Gradle's binary/). */
+const RUNNER_LEFTOVERS = (name, isDir) => (isDir ? name === 'binary' : /\.(xml|txt)$/.test(name));
+
 /**
- * The folder a task's run writes its JUnit report to, emptied before the run: a fresh one under .hangar/reports/
- * that replaces `{report}` in the command, or the plan's `test.report.path`, which must be ignored by git and
- * hold no tracked file. Returns `{ dir }`, or `{ error }` when the folder cannot be used.
+ * Why a folder may not hold reports, or undefined. It must be a folder inside the project, reached without a
+ * symbolic link, and not the root, .git, .hangar or a dot-folder (where a person keeps .env, .venv, config).
+ */
+function unsafeReportDir(root, rel, { ownedByRunner = false } = {}) {
+  const parts = rel.split('/');
+  if (!ownedByRunner && (rel === '' || rel === '.' || parts.some((p) => p === '' || p === '.' || p === '..' || p.startsWith('.')))) {
+    return `"${rel}" must name a folder inside the project, not the project itself, .git, .hangar or any dot-folder`;
+  }
+  let at = root;
+  for (const [i, p] of parts.entries()) {
+    at = path.join(at, p);
+    const shown = parts.slice(0, i + 1).join('/');
+    let st;
+    try { st = lstatSync(at); } catch { break; } // the rest does not exist yet: it will be created
+    if (st.isSymbolicLink()) return `"${rel}" goes through a symbolic link (${shown}): the runner never deletes through links`;
+    if (!st.isDirectory()) return `"${rel}" is not a folder (${shown} is a file)`;
+  }
+  const real = existsSync(at) ? realpathSync.native(at) : null;
+  if (real && (real === root || !real.startsWith(root + path.sep))) return `"${rel}" resolves outside the project or to its root`;
+  return undefined;
+}
+
+/**
+ * The folder a task's run writes its JUnit report to. With `{report}` it is a new folder under
+ * .hangar/runs/<plan>/reports/ with a random name, which only the runner uses. With `test.report.path` it is the
+ * runner's own report folder in the project (target/surefire-reports, build/test-results/test): it must be
+ * ignored by git, hold no tracked file and nothing but report files (*.xml, *.txt, Gradle's binary/), and the
+ * runner deletes only the *.xml files directly in it, never the folder or anything else.
+ * Returns `{ dir }`, or `{ error }` when the folder cannot be used.
  */
 function prepareReport(ctx, task, phase) {
   const r = task.test?.report;
   if (!r) return {};
-  let dir;
   if (r.path) {
-    dir = path.join(ctx.root, r.path);
-    if (git(['ls-files', '--', r.path], { cwd: ctx.root }).trim()) return { error: `test.report.path ${r.path} holds tracked files; the runner empties it before each run, so name a folder git ignores` };
+    const unsafe = unsafeReportDir(ctx.root, r.path);
+    if (unsafe) return { error: `test.report.path ${unsafe}` };
+    if (git(['ls-files', '--', r.path], { cwd: ctx.root }).trim()) return { error: `test.report.path ${r.path} holds tracked files; name the folder your test runner writes its reports to, which git ignores` };
     if (!isIgnored(ctx.root, `${r.path}/hangar-probe.xml`)) return { error: `test.report.path ${r.path} is not ignored by git: the report would count as a change. Add it to .gitignore, or use {report} in the command` };
-  } else {
-    dir = path.join(runDir(ctx.root), ctx.plan.id, 'reports', `${task.id}-${phase}-${ctx.events.length + 1}`);
+    const dir = path.join(ctx.root, r.path);
+    if (existsSync(dir)) {
+      const entries = readdirSync(dir, { withFileTypes: true });
+      const other = entries.filter((e) => !RUNNER_LEFTOVERS(e.name, e.isDirectory()) || e.isSymbolicLink());
+      if (other.length) {
+        return { error: `test.report.path ${r.path} holds ${other.slice(0, 3).map((e) => e.name).join(', ')}${other.length > 3 ? ', …' : ''}, which are not test reports; the runner only ever deletes *.xml in that folder, so name your test runner's own report folder (such as target/surefire-reports or build/test-results/test)` };
+      }
+      for (const e of entries) if (e.isFile() && e.name.endsWith('.xml')) unlinkSync(path.join(dir, e.name));
+    } else {
+      mkdirSync(dir, { recursive: true });
+    }
+    return { dir };
   }
-  rmSync(dir, { recursive: true, force: true });
+  const reports = path.join(runDir(ctx.root), ctx.plan.id, 'reports');
+  const unsafe = unsafeReportDir(ctx.root, relToRootLoose(ctx.root, reports), { ownedByRunner: true });
+  if (unsafe) return { error: `the report folder ${unsafe}` };
+  // A random name per run: code under test cannot know it in advance.
+  const dir = path.join(reports, `${task.id}-${phase}-${ctx.events.length + 1}-${randomBytes(8).toString('hex')}`);
   mkdirSync(dir, { recursive: true });
   return { dir };
 }
+
+const relToRootLoose = (root, abs) => path.relative(root, abs).split(path.sep).join('/');
 
 async function runTest(ctx, task, phase) {
   const report = prepareReport(ctx, task, phase);
@@ -170,9 +216,9 @@ async function runTest(ctx, task, phase) {
   const read = readReports(report.dir, { root: ctx.root, cwd: path.join(ctx.root, task.test.cwd ?? '.'), testFiles });
   read.unreadable.forEach((u) => note(`warning: report ${u}`));
   if (read.cases.length && !read.located) note('warning: the report names no file or class (node:test before Node 24 does this), so its tests cannot be traced to testFiles and are matched to red\'s by name only');
-  out.run.report = read.files.length
-    ? { files: read.files.length, sha256: read.sha256, ...read.summary }
-    : { files: 0 };
+  out.run.report = read.limit ? { files: read.files.length, refused: read.limit }
+    : read.files.length ? { files: read.files.length, sha256: read.sha256, located: read.located, ...read.summary }
+      : { files: 0 };
   return { ...out, report: read };
 }
 
@@ -182,6 +228,7 @@ async function runTest(ctx, task, phase) {
  * red must have run and passed. An exit code 0 with nothing run is the "vacuous green" this catches.
  */
 function greenReportProblem(ctx, task, report) {
+  if (report?.limit) return `${report.limit}, so it shows nothing`;
   if (!report?.files.length) return `the run wrote no JUnit report, so nothing shows the tests ran. ${REPORT_HELP}`;
   const s = report.summary;
   if (s.failed + s.errors) return `the report shows ${s.failed + s.errors} failing test(s) although the command passed`;
@@ -191,7 +238,12 @@ function greenReportProblem(ctx, task, report) {
   const red = ctx.events.filter((e) => e.task === task.id && e.type === 'red' && e.proven).at(-1);
   const passed = new Set(report.cases.filter((c) => c.status === 'passed' && !c.fileLevel).map(caseId));
   const fileLevel = new Set(report.cases.filter((c) => c.fileLevel).map(caseId));
-  const missing = (red?.failedTests ?? []).filter((id) => !passed.has(id) && !fileLevel.has(id) && !isFileLevelId(ctx, task, id));
+  const expected = (red?.failedTests ?? []).filter((id) => !fileLevel.has(id) && !isFileLevelId(ctx, task, id));
+  const missing = expected.filter((id) => !passed.has(id));
+  // With no file or class in the report, only red's own failing tests show this run tested the task.
+  if (!report.located && expected.length && missing.length === expected.length) {
+    return `the report names no file or class, so tests are matched by name only, and none of the tests that failed at red passed: ${expected.slice(0, 5).join('; ')}`;
+  }
   if (missing.length) return `test(s) that failed at red did not run and pass: ${missing.slice(0, 5).join('; ')}${missing.length > 5 ? ` and ${missing.length - 5} more` : ''}`;
   return undefined;
 }
@@ -396,7 +448,9 @@ const commands = {
     // a run that could not get as far as the tests (a compile or import error), recorded as such.
     const { report } = out;
     let redKind; let reportWhy;
-    if (task.test.report && failed && clean && !run.error) {
+    if (task.test.report && failed && clean && !run.error && report?.limit) {
+      reportWhy = `${report.limit}, so it shows nothing`;
+    } else if (task.test.report && failed && clean && !run.error) {
       const failing = report?.located ? report.summary.testFilesFailed : (report?.summary.failed ?? 0) + (report?.summary.errors ?? 0);
       const fresh = newFiles(ctx, task, s.base);
       if (failing > 0) redKind = 'assertion';
@@ -742,6 +796,9 @@ function brief(ctx, task, s, role) {
     if (green?.response) parts.push(`\n## Developer's response to round ${s.rounds}\n${green.response.responses.map((r) => `- ${r.finding}: ${r.action} — ${r.note}${r.evidence ? ` (${r.evidence})` : ''}`).join('\n')}`);
     const output = runOutput(ctx, task);
     if (s.base && s.greenTree) parts.push(`\n## Diff since the task started\n\`\`\`diff\n${diff(ctx.root, s.base, s.greenTree, { exclude: output })}\`\`\``);
+    if (task.test?.report && s.base && s.greenTree) {
+      parts.push(`\n## The report is written by the run itself\nRed and green are proven from the JUnit report the test command writes, so code under test could write a fake one. Check that no source file in the diff writes report files${task.test.report.path ? ` or into ${task.test.report.path}` : ''}, calls process.exit (or System.exit, os._exit), or otherwise ends the run early or changes how tests are reported.`);
+    }
     if (s.base && s.greenTree && output.length) {
       parts.push(`\n## Files the test runs wrote\nLeft out of the scope checks because only the runs wrote them. Check that they are output and nothing else:\n\`\`\`diff\n${diff(ctx.root, s.base, green?.after ?? s.greenTree, { only: output })}\`\`\``);
     }
@@ -760,10 +817,11 @@ function brief(ctx, task, s, role) {
 function reportText(e) {
   const r = e.report;
   if (!r) return '';
+  if (r.refused) return `; report refused: ${r.refused}`;
   if (!r.files) return '; no JUnit report';
   const fileLevel = r.failed + r.errors - (r.tests - r.passed - r.skipped);
   const whole = fileLevel > 0 ? `, ${fileLevel} whole test file${fileLevel > 1 ? 's' : ''} failed to load` : '';
-  return `; report: ${r.tests} test(s) ran${r.tests ? `: ${r.passed} passed, ${r.failed + r.errors - Math.max(fileLevel, 0)} failed, ${r.skipped} skipped` : ''}${whole}${e.redKind === 'compile' ? '; compile-only red' : ''}`;
+  return `; report: ${r.tests} test(s) ran${r.tests ? `: ${r.passed} passed, ${r.failed + r.errors - Math.max(fileLevel, 0)} failed, ${r.skipped} skipped` : ''}${whole}${e.redKind === 'compile' ? '; compile-only red' : ''}${r.located === false && r.tests ? '; tests matched by name only (the report names no file or class)' : ''}`;
 }
 
 function findingsText(s, title) {

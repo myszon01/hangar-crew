@@ -314,14 +314,20 @@ last task event. A failing check needs a person: the plan stays in `checks` unti
 A `code` task's `test.report` says where its runs write a **JUnit XML** report; the runner reads it after the
 run. Before every run the runner gives it an empty folder:
 
-- with no `path`, a fresh folder under `.hangar/runs/<plan-id>/reports/`, whose absolute path replaces every
-  `{report}` in the command (the command MUST contain `{report}`; quote it, as paths can hold spaces);
-- with `path`, that folder (relative to the project root), which MUST be ignored by git and hold no tracked
-  file; the runner deletes and recreates it. Use it for runners that cannot be told where to write, such as
-  Gradle (`build/test-results/test`).
+- with no `path`, a new folder under `.hangar/runs/<plan-id>/reports/` with a random part in its name, whose
+  absolute path replaces every `{report}` in the command (the command MUST contain `{report}`; quote it, as
+  paths can hold spaces);
+- with `path`, the test runner's own report folder (relative to the project root), for runners that cannot be
+  told where to write, such as Maven (`target/surefire-reports`) and Gradle (`build/test-results/test`). It
+  MUST be ignored by git and hold no tracked file, and none of its parts may be empty, `.`, `..` or start with
+  `.` (so never the project root, `.git`, `.hangar`, `.env` or `.venv`). The runner MUST NOT delete it or
+  anything in it but the `.xml` files directly in it, and MUST refuse the run, deleting nothing, when the
+  folder holds anything but report files (`*.xml`, `*.txt`, and Gradle's `binary/`), when it or one of its
+  parents is a symbolic link or not a folder, or when it resolves outside the project.
 
 Every `.xml` file in the folder is read. A **test case** is a `<testcase>`; it failed with a `<failure>` or
-`<error>` child and was skipped with `<skipped>`. Its id is its suite names, `classname` and `name`, joined
+`<error>` child and was skipped with `<skipped>`; a case with `<skipped>` is skipped whatever else it holds
+(node:test writes both `<skipped type="todo">` and `<failure>` for a failing todo). Its id is its suite names, `classname` and `name`, joined
 with ` › `. A case **maps** to `testFiles` when its `file` attribute, its suite's `file` or `name`, or its
 `classname` (as a path, or as a Java class `a.b.C` → `…/a/b/C.<ext>`) names a file that matches `testFiles`.
 If no case in a report carries a file or class at all, mapping is not required, and tests are matched by id
@@ -331,16 +337,27 @@ load it, or ran no test in it): it counts as a failing test from `testFiles` at 
 ran at green.
 
 No report, or one with no `<testsuites>`/`<testsuite>`, or one with no test case, proves no red (except
-`redKind: "compile"`) and no green, whatever the exit code. The folder is always emptied or created fresh
+`redKind: "compile"`) and no green, whatever the exit code. Nor does a run that writes more than 1,000 report
+files or more than 64 MiB of them: the runner reads none of it. The folder is always emptied or created fresh
 before the run, so a report left by an earlier run never counts.
 
 A report that names no file or class at all (node:test before Node 24 writes `classname="test"` and no
 `file`; from Node 24 every case has a `file`) cannot be traced to `testFiles`. For such a report the only
 guard against a green run that tested nothing is the match of red's failing tests by id: a filter that skips
-them leaves them missing at green. The runner SHOULD warn when a run's report has no locations, and the
-command SHOULD run only the task's own test files. The event records `report`: `{ files, sha256, tests, passed, failed, errors, skipped, testFilesPassed,
-testFilesFailed }`, and a proven red records `failedTests`, the ids of the cases that failed (at most 200).
-The reviewer's brief shows the counts of both runs.
+them leaves them missing at green, and at least one of them MUST have passed. When red failed only because a
+whole file could not load, there are no such ids, and any passing test proves green. The runner SHOULD warn
+when a run's report has no locations, and the command SHOULD run only the task's own test files.
+
+The event records `report`: `{ files, sha256, located, tests, passed, failed, errors, skipped,
+testFilesPassed, testFilesFailed }` (`located: false` when tests were matched by name only), or
+`{ files, refused }` past the limits; a proven red records `failedTests`, the ids of the cases that failed (at
+most 200). The reviewer's brief shows the counts of both runs, and says when tests were matched by name only.
+
+**The report is written by the run itself**, so it is no stronger than the code under test: a source file can
+write a passing report and end the process early (`process.exit(0)`, `System.exit(0)`), as it could cheat any
+other way while it runs. That shows in the source diff, and the reviewer's brief MUST ask the reviewer to check
+that no source file writes reports or ends the run early. The random part of the `{report}` folder's name
+keeps code from writing there ahead of the run.
 
 Flags that write a report, for common runners (`{report}` as above):
 
@@ -668,7 +685,9 @@ Rollback: revert the branch; nothing is migrated.
   `testFiles` (or a compile-only red for a brand-new file), green needs a test from `testFiles` that ran and
   passed, no failures, and every test that failed at red passing. This tightens 1.3 without a new format id
   because the format is still a draft and no release has shipped; plans must add a report to every `code`
-  task. New event fields `report`, `redKind`, `failedTests`.
+  task. New event fields `report`, `redKind`, `failedTests`. A `report.path` names the runner's own report
+  folder; the runner deletes only the `.xml` files directly in it and refuses dot-folders, links and folders
+  holding anything else. Reports past 1,000 files or 64 MiB prove nothing.
 
 - **1.3** (2026-12-30): additive. A writer MUST NOT name an `outputs` folder that the build or test runner
   loads files from, and `approve` flags every plan with `outputs` so the person checks it.

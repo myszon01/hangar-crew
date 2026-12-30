@@ -21,8 +21,21 @@ function attributes(text) {
  * The test cases of a JUnit XML document: `{ suites, suiteFiles, classname, name, file, status }`, where status
  * is passed, failed, error or skipped. Throws on a document with no <testsuites> or <testsuite> element.
  */
+/** `text` without the sections from `open` to `close` (an unclosed one runs to the end), in linear time. */
+function strip(text, open, close) {
+  let out = ''; let at = 0;
+  for (;;) {
+    const i = text.indexOf(open, at);
+    if (i < 0) return out + text.slice(at);
+    out += text.slice(at, i);
+    const j = text.indexOf(close, i + open.length);
+    if (j < 0) return out;
+    at = j + close.length;
+  }
+}
+
 export function parseJUnit(xml) {
-  const text = xml.replace(/<!\[CDATA\[[\s\S]*?\]\]>/g, '').replace(/<!--[\s\S]*?-->/g, '');
+  const text = strip(strip(xml, '<![CDATA[', ']]>'), '<!--', '-->');
   if (!/<testsuites?\b/.test(text)) throw new Error('not a JUnit report: no <testsuites> or <testsuite> element');
   const cases = [];
   const suites = [];
@@ -47,8 +60,9 @@ export function parseJUnit(xml) {
       continue;
     }
     if (current && !closing) {
-      // An error outranks a failure, which outranks a skip.
-      const rank = { passed: 0, skipped: 1, failed: 2, error: 3 };
+      // A skipped test did not count, whatever else it reports: node:test writes both <skipped type="todo">
+      // and <failure> for a failing todo. Otherwise an error outranks a failure.
+      const rank = { passed: 0, failed: 1, error: 2, skipped: 3 };
       const s = tag === 'failure' ? 'failed' : tag === 'error' ? 'error' : 'skipped';
       if (rank[s] > rank[current.status]) current.status = s;
     }
@@ -77,11 +91,21 @@ const looksLikePath = (s) => /[\\/]/.test(s) || /\.(m?[jt]sx?|cjs|cts|mts|java|k
  * whole file when it could not run its tests) maps to a file but is no test of its own. node:test before
  * Node 24 names no file at all (`classname="test"`); from Node 24 every case has a `file`.
  */
-export function readReports(dir, { root, cwd = root, testFiles }) {
+/** The most report files, and bytes in all, a run may write; past either the run proves nothing. */
+export const REPORT_LIMITS = { files: 1000, bytes: 64 * 1024 * 1024 };
+
+export function readReports(dir, { root, cwd = root, testFiles, limits = REPORT_LIMITS }) {
   const files = reportFiles(dir);
   const hash = createHash('sha256');
   const cases = [];
   const unreadable = [];
+  const bytes = files.reduce((n, f) => n + statSync(path.join(dir, f)).size, 0);
+  if (files.length > limits.files || bytes > limits.bytes) {
+    const limit = files.length > limits.files
+      ? `the run wrote ${files.length} report files, more than the ${limits.files} the runner reads`
+      : `the run wrote ${bytes} bytes of reports, more than the ${limits.bytes} the runner reads`;
+    return { files, sha256: null, unreadable, located: false, cases, limit, summary: { tests: 0, passed: 0, failed: 0, errors: 0, skipped: 0, testFilesPassed: 0, testFilesFailed: 0 } };
+  }
   for (const f of files) {
     const xml = readFileSync(path.join(dir, f), 'utf8');
     hash.update(`${f}\0${xml}\0`);

@@ -43,7 +43,7 @@ One test class or one method, non-interactive, exit code 0 only when the tests p
   `-Dsurefire.reportsDirectory`), so leave `{report}` out and name the build's own report folder:
   `"report": { "format": "junit", "path": "target/surefire-reports" }` (Failsafe: `target/failsafe-reports`;
   Gradle: `build/test-results/test`), or the module's folder in a multi-module build, such as
-  `core/target/surefire-reports`. It must be gitignored, and the runner empties it before each run.
+  `core/target/surefire-reports`. It must be gitignored and hold only reports; the runner deletes the old `*.xml` in it before each run.
 - Use the wrapper; fall back to `mvn`/`gradle` only when the project has no wrapper.
 - **Offline**: `-o` (Maven) or `--offline` (Gradle), so a run never downloads dependencies or plugins; if the
   local cache is cold, a person primes it once (`./mvnw dependency:go-offline`, `./gradlew build`). Never

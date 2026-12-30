@@ -230,6 +230,9 @@ function checkReport(test, kind, where, errors, warnings) {
   if (r.format !== 'junit') errors.push(`${where}.report.format: "junit"`);
   if (r.path !== undefined) {
     checkPath(r.path, `${where}.report.path`, errors);
+    if (isStr(r.path) && r.path.split('/').some((p) => p === '' || p === '.' || p.startsWith('.'))) {
+      errors.push(`${where}.report.path: "${r.path}" must name your test runner's report folder, such as target/surefire-reports, not the project root or a dot-folder (.env, .venv, .git, .hangar)`);
+    }
     if (isStr(test.command) && test.command.includes('{report}')) errors.push(`${where}: use either "{report}" in the command or report.path, not both`);
   } else if (isStr(test.command) && !test.command.includes('{report}')) {
     errors.push(`${where}.command: must write its report into "{report}" (a fresh folder the runner makes), or set report.path`);

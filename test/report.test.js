@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { checkPlan } from '../packs/crew-core/skills/hangar-plan/scripts/plan.mjs';
-import { caseId, parseJUnit, readReports } from '../packs/crew-core/skills/hangar-plan/scripts/report.mjs';
+import { REPORT_LIMITS, caseId, parseJUnit, readReports } from '../packs/crew-core/skills/hangar-plan/scripts/report.mjs';
 import { GREET_TEST, NODE_TEST, REPORT, approved, cleanup, demoPlan, hangar, planMarkdown, repo } from './helpers.js';
 
 after(cleanup);
@@ -165,9 +165,11 @@ const dir = process.argv[2];
 const read = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8').split('//')[1]); } catch { return null; } };
 const spec = read('src/greet.mjs') ?? read('test/greet.test.mjs') ?? { exit: 1, cases: [] };
 const esc = (s) => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
-const body = spec.cases.map((c) => '<testcase classname="t" name="' + esc(c.name) + '" file="test/greet.test.mjs">'
+const where = spec.nofile ? 'classname="test"' : 'classname="t" file="test/greet.test.mjs"';
+const body = spec.cases.map((c) => '<testcase ' + where + ' name="' + esc(c.name) + '">'
   + (c.status === 'failed' ? '<failure/>' : c.status === 'skipped' ? '<skipped/>' : '') + '</testcase>').join('');
 if (spec.report !== false) fs.writeFileSync(dir + '/junit.xml', '<testsuites><testsuite name="s">' + body + '</testsuite></testsuites>');
+for (let i = 0; i < (spec.many ?? 0); i++) fs.writeFileSync(dir + '/extra-' + i + '.xml', '<testsuite/>');
 process.exit(spec.exit);
 `;
 const spec = (exit, cases, extra = {}) => `// ${JSON.stringify({ exit, cases, ...extra })}\n`;
@@ -241,13 +243,13 @@ test('green without a report is not proven; the reviewer sees the counts of both
   r = hangar(dir, 'green', PLAN, 'T1');
   assert.equal(r.status, 0, r.stderr);
   const { report } = lastEvent(dir, 'green');
-  assert.deepEqual({ ...report, sha256: undefined }, { files: 1, sha256: undefined, tests: 2, passed: 1, failed: 0, errors: 0, skipped: 1, testFilesPassed: 1, testFilesFailed: 0 });
+  assert.deepEqual({ ...report, sha256: undefined }, { files: 1, sha256: undefined, located: true, tests: 2, passed: 1, failed: 0, errors: 0, skipped: 1, testFilesPassed: 1, testFilesFailed: 0 });
   const brief = hangar(dir, 'brief', PLAN, 'T1', '--role', 'reviewer').stdout;
   assert.match(brief, /## Red run \(exit code 1; report: 1 test\(s\) ran: 0 passed, 1 failed, 0 skipped\)/);
   assert.match(brief, /## Green run \(exit code 0, by the runner; report: 2 test\(s\) ran: 1 passed, 0 failed, 1 skipped\)/);
 });
 
-test('report.path must be ignored by git and hold no tracked file; the runner empties it before each run', () => {
+test('report.path must be ignored by git and hold no tracked file; old XML in it is removed before each run', () => {
   const plan = fakePlan();
   plan.tasks[0].test = { command: 'node runner.cjs ignored/reports', report: { format: 'junit', path: 'ignored/reports' } };
   let { dir, write, git } = fakeRepo(plan);
@@ -283,4 +285,91 @@ test('the plan checker requires a report for code tasks, with {report} or a path
   assert.match(errs({ command: 'x', report: { format: 'junit', path: '../r' } }), /must stay inside the project/);
   assert.equal(errs({ command: 'x "{report}"', report: REPORT }), '');
   assert.equal(errs({ command: 'gradle test', report: { format: 'junit', path: 'build/test-results/test' } }), '');
+});
+
+test('a skipped test counts as skipped, even with a failure in it (a failing node:test todo)', () => {
+  const [todo] = parseJUnit('<testsuites><testcase classname="test" name="later" file="/p/t.mjs"><skipped type="todo"/><failure message="x"/></testcase></testsuites>');
+  assert.equal(todo.status, 'skipped');
+  const [err] = parseJUnit('<testsuite><testcase classname="a.B" name="x"><failure/><error/></testcase></testsuite>');
+  assert.equal(err.status, 'error');
+});
+
+test('reports past the size or file limits prove nothing; CDATA and comments are read in linear time', () => {
+  const dir = reportDir({ 'a.xml': SUREFIRE, 'b.xml': SUREFIRE });
+  assert.match(readReports(dir, { root: dir, testFiles: [], limits: { ...REPORT_LIMITS, files: 1 } }).limit, /2 report files, more than the 1/);
+  assert.match(readReports(dir, { root: dir, testFiles: [], limits: { ...REPORT_LIMITS, bytes: 100 } }).limit, /bytes of reports, more than the 100/);
+  assert.equal(readReports(dir, { root: dir, testFiles: [] }).limit, undefined);
+  const hostile = '<testsuite>' + '<![CDATA[<!--'.repeat(200000) + '<testcase name="x"/>';
+  const t = performance.now();
+  assert.deepEqual(parseJUnit(hostile), [], 'an unclosed CDATA section runs to the end');
+  assert.ok(performance.now() - t < 1000, `took ${performance.now() - t} ms`);
+
+  const { dir: repoDir, write } = fakeRepo();
+  hangar(repoDir, 'start', PLAN, 'T1');
+  write('test/greet.test.mjs', spec(1, [{ name: 'a', status: 'failed' }], { many: REPORT_LIMITS.files }));
+  const r = hangar(repoDir, 'red', PLAN, 'T1');
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /the run wrote 1001 report files, more than the 1000 the runner reads, so it shows nothing/);
+});
+
+test('with no file or class in the report, green needs the tests that failed at red, and says so', () => {
+  const { dir, write } = fakeRepo();
+  hangar(dir, 'start', PLAN, 'T1');
+  write('test/greet.test.mjs', spec(1, [{ name: 'a', status: 'failed' }], { nofile: true }));
+  assert.equal(hangar(dir, 'red', PLAN, 'T1').status, 0);
+  write('src/greet.mjs', spec(0, [{ name: 'unrelated', status: 'passed' }], { nofile: true }));
+  let r = hangar(dir, 'green', PLAN, 'T1');
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /tests are matched by name only, and none of the tests that failed at red passed: s › test › a/);
+  write('src/greet.mjs', spec(0, [{ name: 'a', status: 'passed' }], { nofile: true }));
+  r = hangar(dir, 'green', PLAN, 'T1');
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(lastEvent(dir, 'green').report.located, false);
+  const brief = hangar(dir, 'brief', PLAN, 'T1', '--role', 'reviewer').stdout;
+  assert.match(brief, /tests matched by name only \(the report names no file or class\)/);
+  assert.match(brief, /## The report is written by the run itself\n.*calls process\.exit/);
+});
+
+test('report.path never deletes anything but report XML, never through a link, never a dot-folder', () => {
+  const withPath = (p) => { const plan = fakePlan(); plan.tasks[0].test = { command: `node runner.cjs ${p}`, report: { format: 'junit', path: p } }; return plan; };
+  // The plan checker refuses the project root, dot-folders, ".." and absolute paths outright.
+  for (const p of ['.', '..', '.env', '.venv/reports', 'a/../..', '/tmp/reports', 'x//y']) {
+    const { errors } = checkPlan(approved(withPath(p)), { root: process.cwd() });
+    assert.ok(errors.some((e) => e.includes('report.path')), `${p}: ${errors.join('; ')}`);
+  }
+  // A folder that holds anything else (here node_modules) is refused, and left as it was.
+  let { dir, write } = fakeRepo(withPath('node_modules'));
+  write('.gitignore', 'node_modules/\n');
+  write('node_modules/left-pad/index.js', 'module.exports = 1;\n');
+  hangar(dir, 'start', PLAN, 'T1');
+  write('test/greet.test.mjs', spec(1, [{ name: 'a', status: 'failed' }]));
+  let r = hangar(dir, 'red', PLAN, 'T1');
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /test\.report\.path node_modules holds left-pad, which are not test reports; the runner only ever deletes \*\.xml/);
+  assert.ok(existsSync(path.join(dir, 'node_modules/left-pad/index.js')), 'nothing was deleted');
+  // A path through a symbolic link is refused, so a link cannot point the deletion outside the project.
+  const outside = mkdtempSync(path.join(tmpdir(), 'hangar-outside-'));
+  writeFileSync(path.join(outside, 'precious.xml'), '<keep/>');
+  ({ dir, write } = fakeRepo(withPath('build/reports')));
+  write('.gitignore', 'build/\n');
+  symlinkSync(outside, path.join(dir, 'build'));
+  hangar(dir, 'start', PLAN, 'T1');
+  write('test/greet.test.mjs', spec(1, [{ name: 'a', status: 'failed' }]));
+  r = hangar(dir, 'red', PLAN, 'T1');
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /goes through a symbolic link \(build\)/);
+  assert.ok(existsSync(path.join(outside, 'precious.xml')));
+  // The runner's own folder: old XML is removed, Surefire's .txt and Gradle's binary/ stay.
+  ({ dir, write } = fakeRepo(withPath('target/surefire-reports')));
+  write('.gitignore', 'target/\n');
+  write('target/surefire-reports/TEST-old.xml', '<testsuite><testcase classname="t" name="stale" file="test/greet.test.mjs"><failure/></testcase></testsuite>');
+  write('target/surefire-reports/old.txt', 'summary\n');
+  mkdirSync(path.join(dir, 'target/surefire-reports/binary'));
+  hangar(dir, 'start', PLAN, 'T1');
+  write('test/greet.test.mjs', spec(1, [{ name: 'a', status: 'failed' }]));
+  r = hangar(dir, 'red', PLAN, 'T1');
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(lastEvent(dir, 'red').failedTests, ['s › t › a']);
+  assert.ok(!existsSync(path.join(dir, 'target/surefire-reports/TEST-old.xml')));
+  assert.ok(existsSync(path.join(dir, 'target/surefire-reports/old.txt')));
 });
