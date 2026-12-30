@@ -418,7 +418,8 @@ test('plan outputs live only in folders of their own, and the approval prompt li
   assert.match(errs(['test/*.mjs']), /overlaps/);
   assert.equal(errs(['reports/**', 'out/result.txt', 'reports/junit/*.xml']), '');
   const text = approvalSummary({ ...demoPlan(), outputs: ['reports/**'] }, 'sha256:x');
-  assert.match(text, /create without that counting as a change[\s\S]*coverage\/\*\*[\s\S]*reports\/\*\* \(this plan\)/);
+  assert.match(text, /create without that counting as a change[\s\S]*coverage\/\*\*[\s\S]*reports\/\*\* \(this plan\)/);  assert.match(text, /CHECK: this plan adds output folders \(reports\/\)[\s\S]*build or test runner loads files from/);
+  assert.doesNotMatch(approvalSummary(demoPlan(), 'sha256:x'), /CHECK:/, 'no flag without plan outputs');
 });
 
 test('a run that overwrites an existing file is a change even if it looks like output', () => {

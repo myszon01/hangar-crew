@@ -9,7 +9,8 @@ own in any of those agents; Agent Hangar lets you pick packs per project or per 
 | pack | status | what's in it |
 |------|--------|--------------|
 | [`crew-core`](packs/crew-core) | 0.1.0 (unreleased) | `planner`, `tester`, `developer`, `reviewer` roles; `/plan` and `/build`; the `hangar-plan` skill |
-| `typescript`, `java`, `terraform` | next | language roles and conventions for the developer and tester |
+| [`typescript`](packs/typescript) | 0.1.0 (unreleased) | `typescript-developer`, `typescript-tester`, `typescript-reviewer` roles; the `typescript-conventions` skill. Needs crew-core |
+| `java`, `terraform` | next | language roles and conventions for the developer, tester and reviewer |
 | `python`, `go` | planned | |
 | research, writing, data, ops, personal knowledge | later | non-coding packs |
 
@@ -69,9 +70,16 @@ npx agentic-bundle install all --source packs/crew-core --dir ~/code/my-project
 # ...or into your user config, for some agents
 npx agentic-bundle install claude opencode --source packs/crew-core --scope user
 
+# a language pack goes next to crew-core (each pack has its own managed block)
+npx agentic-bundle install all --source packs/typescript --dir ~/code/my-project
+
 # undo
 npx agentic-bundle uninstall all --source packs/crew-core --dir ~/code/my-project
 ```
+
+A plan uses a language pack's roles by listing it in `packs` (`["crew-core", "typescript"]`) and naming its
+roles as a task's `owner`, `tester` or `reviewer`. Check such a plan with
+`hangar.mjs check <plan> --pack <path to the pack>` so its roles are known.
 
 `node scripts/each-pack.mjs <command> …` runs the same command for every pack in `packs/`.
 
@@ -93,6 +101,9 @@ it, a tool Claude Code doesn't have. Glob still lists files. agentic-bundle 0.2.
 published yet.
 ⁴ agentic-bundle drops `tools` for Codex agents and writes no `sandbox_mode = "read-only"`, so on Codex the
 read-only roles rely on their instructions.
+
+Language packs have the same gaps: on Codex, `typescript-reviewer` gets no tool limit and no read-only
+sandbox, and on pi there are no roles at all, so no TypeScript reviewer (nor tester or developer) runs there.
 
 These gaps belong in agentic-bundle, not in workarounds here; they are tracked there.
 
@@ -123,7 +134,10 @@ These gaps belong in agentic-bundle, not in workarounds here; they are tracked t
   plan's `outputs` name (each entry starts with a literal folder, such as `out/**`). A folder counts only if
   it did not exist before the plan started, and never if it overlaps a task's files (case ignored). Anything
   else a run writes, or any file it overwrites, is a change to the tests. Ignored files are never seen, so
-  `.gitignore` your build output. The reviewer sees run output with its content.
+  `.gitignore` your build output. The reviewer sees run output with its content. **Never put an output folder
+  where the build or test runner loads files from** (a Makefile `-include out/*.mk`, jest `roots`, vitest
+  `include`, pytest `rootdir`): a run could plant code there unseen. Hangar cannot know what a test command
+  loads, so the planner and the person approving check this; `approve` flags every plan with outputs.
 
 ## Develop
 
