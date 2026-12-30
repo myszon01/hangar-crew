@@ -33,6 +33,11 @@ One test class or one method, non-interactive, exit code 0 only when the tests p
 | Gradle | `./gradlew test --offline --console=plain --tests 'com.example.GreeterTest'` | `--tests 'com.example.GreeterTest.greetsByName'` |
 | Gradle, one module | `./gradlew :core:test --offline …` | |
 
+- Integration tests (`*IT`, run by Maven Failsafe in `verify`, or a separate Gradle task such as
+  `integrationTest`) are not unit tests: for one IT class use
+  `./mvnw -q -B -o verify -Dit.test=OrderIT -Dtest=NoUnitTests -Dsurefire.failIfNoSpecifiedTests=false -Dfailsafe.failIfNoSpecifiedTests=true`
+  only when the project already runs Failsafe, and say in the plan that it needs what the ITs need (a
+  database, a container). Prefer unit tests for red and green.
 - Use the wrapper; fall back to `mvn`/`gradle` only when the project has no wrapper.
 - **Offline**: `-o` (Maven) or `--offline` (Gradle), so a run never downloads dependencies or plugins; if the
   local cache is cold, a person primes it once (`./mvnw dependency:go-offline`, `./gradlew build`). Never
