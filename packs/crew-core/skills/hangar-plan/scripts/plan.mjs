@@ -207,12 +207,36 @@ function checkPath(p, where, errors) {
   else if (p.split('/').includes('..')) errors.push(`${where}: "${p}" must stay inside the project (no "..")`);
 }
 
-function checkCheck(c, where, errors, warnings) {
+function checkCheck(c, where, errors, warnings, fields = CHECK_FIELDS) {
   if (!isObj(c)) return errors.push(`${where}: must be an object with a "command"`);
-  unknownFields(c, CHECK_FIELDS, where, warnings);
+  unknownFields(c, fields, where, warnings);
   if (!isStr(c.command)) errors.push(`${where}.command: required string`);
   if (c.cwd !== undefined && c.cwd !== '.') checkPath(c.cwd, `${where}.cwd`, errors);
   if (c.timeoutSeconds !== undefined && !(isInt(c.timeoutSeconds) && c.timeoutSeconds >= 1)) errors.push(`${where}.timeoutSeconds: integer ≥ 1`);
+}
+
+/**
+ * `test.report`: where the run writes its JUnit XML report, so the runner can see which tests ran. Required for
+ * code tasks: red and green are proven from it, not from the exit code alone.
+ */
+function checkReport(test, kind, where, errors, warnings) {
+  const r = test.report;
+  if (r === undefined) {
+    if (kind === 'code') errors.push(`${where}.report: required for kind "code": { "format": "junit" } and "{report}" in the command, so the runner can see which tests ran (see the runner flags in the hangar-plan skill)`);
+    return;
+  }
+  if (!isObj(r)) return errors.push(`${where}.report: an object such as { "format": "junit" }`);
+  unknownFields(r, ['format', 'path'], `${where}.report`, warnings);
+  if (r.format !== 'junit') errors.push(`${where}.report.format: "junit"`);
+  if (r.path !== undefined) {
+    checkPath(r.path, `${where}.report.path`, errors);
+    if (isStr(test.command) && test.command.includes('{report}')) errors.push(`${where}: use either "{report}" in the command or report.path, not both`);
+  } else if (isStr(test.command) && !test.command.includes('{report}')) {
+    errors.push(`${where}.command: must write its report into "{report}" (a fresh folder the runner makes), or set report.path`);
+  }
+  if (isStr(test.command) && /--test-reporter[= ]junit\b/.test(test.command)) {
+    warnings.push(`${where}: node:test's JUnit report names no file or class, so tests cannot be traced to testFiles; only the match of red's failing tests at green guards against a run that tests nothing. Keep the command to the task's own test files`);
+  }
 }
 
 export function limits(plan) {
@@ -365,7 +389,10 @@ export function checkPlan(plan, { packs = [] } = {}) {
       if (!(Array.isArray(t.files) && t.files.length > 0)) errors.push(`${w}.files: non-empty array of paths`);
       else t.files.forEach((f, j) => checkPath(f, `${w}.files[${j}]`, errors));
       if (t.test === undefined) errors.push(`${w}.test: required`);
-      else checkCheck(t.test, `${w}.test`, errors, warnings);
+      else {
+        checkCheck(t.test, `${w}.test`, errors, warnings, [...CHECK_FIELDS, 'report']);
+        checkReport(t.test, kind, `${w}.test`, errors, warnings);
+      }
       if (t.plan !== undefined) warnings.push(`${w}.plan: only used by kind "plan"`);
     }
     if (kind === 'code') {

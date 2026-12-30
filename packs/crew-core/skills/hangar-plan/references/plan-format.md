@@ -1,6 +1,6 @@
 # Hangar plan format
 
-**Format id:** `hangar-plan/1` · **Document version:** 1.3 (2026-12-30) · **Status:** draft until the first
+**Format id:** `hangar-plan/1` · **Document version:** 1.4 (2026-12-30) · **Status:** draft until the first
 Hangar Crew release
 
 This is the one plan and roadmap format used by Hangar Crew's `/plan` and `/build` commands and by Agent
@@ -137,6 +137,7 @@ date-time with a UTC offset, e.g. `2026-12-30T10:15:00Z`.
 | `cwd` | path | no | Where to run it. Default: the project root. |
 | `name` | string | no | Label; required in effect for plan-level checks, whose results are keyed by it (default `checks[<index>]`). |
 | `timeoutSeconds` | integer ≥ 1 | no | Default 600. |
+| `report` | object | `code` tasks' `test` | `{ "format": "junit", "path"? }`: where the run writes a JUnit XML report, so the runner sees which tests ran ([§4.8](#48-test-reports)). Since 1.4. |
 
 A task's command SHOULD run only that task's tests (one file or one name pattern), so red is not hidden by
 unrelated failures. It SHOULD work in both `sh` and `cmd.exe` (for example `npm test -- <file>` or
@@ -169,7 +170,11 @@ and records a `red` event. **Red is proven** when all of these hold:
    not red;
 2. at least one file matching `testFiles` changed since the reference tree (the base; in rework, the last
    green tree);
-3. no other file changed since the reference tree.
+3. no other file changed since the reference tree;
+4. the run's report ([§4.8](#48-test-reports)) shows at least one failing test from `testFiles`
+   (`redKind: "assertion"`), or no test ran at all and the task creates a brand-new file: a literal path in
+   `files` that did not exist in the base tree (`redKind: "compile"`, for a module or class that does not
+   exist yet, so the tests cannot compile or import). Since 1.4.
 
 In `rework`, red is also proven when the command ran and conditions 2 and 3 hold, whatever the exit code: the
 reviewer may ask for a test of behaviour that already works, and that test passes at once. The event then has
@@ -191,7 +196,11 @@ a `green` event. **Green is proven** when all of these hold:
 1. the exit code is 0;
 2. every file changed since the base matches `files` or (for `code` tasks) `testFiles`;
 3. for `code` tasks, no file matching `testFiles` changed since the last proven red tree, and the run itself
-   wrote none.
+   wrote none;
+4. where the task has a `test.report` (every `code` task), the report shows at least one test from
+   `testFiles` that ran and passed, none that failed, and every test that failed in the last proven red run
+   ran and passed. Since 1.4: an exit code 0 alone is not enough, because a filter that matches nothing
+   (`-Dtest=Class#nope`, `--test-name-pattern=nope`, `-t nope`) runs no test and passes.
 
 A change to the tests after red escalates at once (`tests-changed`): only the tester changes tests, in rework,
 and red is then proven again. Other failures count as attempts, up to `maxAttempts` (`green-unproven` or
@@ -300,6 +309,50 @@ When every task is `done` or `skipped`, the runner runs each plan-level check an
 The run is **done** when the latest `check` event of every check passed (exit 0) and was recorded after the
 last task event. A failing check needs a person: the plan stays in `checks` until it passes.
 
+### 4.8 Test reports
+
+A `code` task's `test.report` says where its runs write a **JUnit XML** report; the runner reads it after the
+run. Before every run the runner gives it an empty folder:
+
+- with no `path`, a fresh folder under `.hangar/runs/<plan-id>/reports/`, whose absolute path replaces every
+  `{report}` in the command (the command MUST contain `{report}`; quote it, as paths can hold spaces);
+- with `path`, that folder (relative to the project root), which MUST be ignored by git and hold no tracked
+  file; the runner deletes and recreates it. Use it for runners that cannot be told where to write, such as
+  Gradle (`build/test-results/test`).
+
+Every `.xml` file in the folder is read. A **test case** is a `<testcase>`; it failed with a `<failure>` or
+`<error>` child and was skipped with `<skipped>`. Its id is its suite names, `classname` and `name`, joined
+with ` › `. A case **maps** to `testFiles` when its `file` attribute, its suite's `file` or `name`, or its
+`classname` (as a path, or as a Java class `a.b.C` → `…/a/b/C.<ext>`) names a file that matches `testFiles`.
+If no case in a report carries a file or class at all (node:test writes `classname="test"`), mapping is not
+required, and tests are matched by id between red and green. A case whose `name` is a test file's path and
+that carries no file of its own is **file-level** (node:test reports a whole file that way when it could not
+load it, or ran no test in it): it counts as a failing test from `testFiles` at red, but never as a test that
+ran at green.
+
+No report, or one with no `<testsuites>`/`<testsuite>`, or one with no test case, proves no red (except
+`redKind: "compile"`) and no green, whatever the exit code. The folder is always emptied or created fresh
+before the run, so a report left by an earlier run never counts.
+
+**node:test** names no file or class in its report, so its tests cannot be traced to `testFiles`. For such a
+report the only guard against a green run that tested nothing is the match of red's failing tests by id: a
+filter that skips them leaves them missing at green. A checker SHOULD warn about a plan whose test command uses
+node:test's JUnit reporter, and the command SHOULD run only the task's own test files. The event records `report`: `{ files, sha256, tests, passed, failed, errors, skipped, testFilesPassed,
+testFilesFailed }`, and a proven red records `failedTests`, the ids of the cases that failed (at most 200).
+The reviewer's brief shows the counts of both runs.
+
+Flags that write a report, for common runners (`{report}` as above):
+
+| runner | report flags |
+|--------|--------------|
+| node:test | `--test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination="{report}/junit.xml"` |
+| vitest | `--reporter=default --reporter=junit --outputFile.junit="{report}/junit.xml"` |
+| jest (with `jest-junit` installed) | `--reporters=default --reporters=jest-junit`, with `JEST_JUNIT_OUTPUT_DIR="{report}"` and `JEST_JUNIT_ADD_FILE_ATTRIBUTE=true` set in the command |
+| Maven Surefire / Failsafe | `-Dsurefire.reportsDirectory="{report}"` / `-Dfailsafe.reportsDirectory="{report}"` |
+| Gradle | none: `"report": { "format": "junit", "path": "build/test-results/test" }` |
+| pytest | `--junitxml="{report}/junit.xml"` |
+| go test | through `gotestsum --junitfile "{report}/junit.xml"` |
+
 ## 5. Roles and packs
 
 A **role** is an agent of a pack, named `^[a-z0-9]+(?:-[a-z0-9]+)*$`. crew-core's roles have bare names; every
@@ -402,7 +455,7 @@ files can write consistent ones. Hooks and Agent Hangar watch this one file to f
 | type | fields | meaning |
 |------|--------|---------|
 | `start` | `tree`, `assignees`?, `worktree`? | The task started. `tree` is the base (`null` for plan tasks). `assignees` maps `tester`/`owner`/`reviewer` to `{ agent, model? }`; `worktree` is `{ path, branch?, base }` when the runner gave the task its own worktree. |
-| `red`, `green` | `attempt`, `tree`, `command`, `cwd`, `exitCode`, `timedOut`, `durationMs`, `log`, `wrote`, `after`, `changed`, `outOfScope`, `proven`, `summary`?, `notFound`?, `error`? | One test run. `tree` is the snapshot just before the run, `after` the one just after it (since 1.1), and `wrote` the files that differ between the two. `red` adds `testFilesChanged` and, when proven in rework by a test change alone, `rework: true`; `green` adds `testsChanged` and, after a review, `response`. `exitCode` is `null` on a timeout or when the command did not run (`notFound: true` when its program is not installed). |
+| `red`, `green` | `attempt`, `tree`, `command`, `cwd`, `exitCode`, `timedOut`, `durationMs`, `log`, `wrote`, `after`, `changed`, `outOfScope`, `proven`, `report`?, `summary`?, `notFound`?, `error`? | One test run. `report` is the summary of its JUnit report ([§4.8](#48-test-reports)); a proven `red` adds `redKind` and `failedTests` (since 1.4). `tree` is the snapshot just before the run, `after` the one just after it (since 1.1), and `wrote` the files that differ between the two. `red` adds `testFilesChanged` and, when proven in rework by a test change alone, `rework: true`; `green` adds `testsChanged` and, after a review, `response`. `exitCode` is `null` on a timeout or when the command did not run (`notFound: true` when its program is not installed). |
 | `review` | `round`, `tree`, `verdict` | The verdict, with finding ids. |
 | `escalate` | `reason`, `summary`, `question`? | The task needs a person. `reason` is one of `rounds-exhausted`, `red-unproven`, `green-unproven`, `out-of-scope`, `tests-changed`, `role-stopped`, `check-failed`, `child-unapproved`. `question` is what the person is asked to decide. |
 | `intervene` | `intervention` | A person's decision on an escalated task ([§9](#9-interventions)). |
@@ -567,7 +620,7 @@ Rollback: revert the branch; nothing is migrated.
         { "id": "T1.A1", "criterion": "Fields containing commas, quotes or newlines are quoted, with quotes doubled." },
         { "id": "T1.A2", "criterion": "An empty table produces only the header row." }
       ],
-      "test": { "command": "npx vitest run src/export/csv.test.ts" }
+      "test": { "command": "npx --no vitest run --reporter=default --reporter=junit --outputFile.junit=\"{report}/junit.xml\" src/export/csv.test.ts", "report": { "format": "junit" } }
     },
     {
       "id": "T2",
@@ -579,7 +632,7 @@ Rollback: revert the branch; nothing is migrated.
       "acceptance": [
         { "id": "T2.A1", "criterion": "Clicking Download CSV saves report-<date>.csv with the visible rows." }
       ],
-      "test": { "command": "npx vitest run src/report/download.test.ts" }
+      "test": { "command": "npx --no vitest run --reporter=default --reporter=junit --outputFile.junit=\"{report}/junit.xml\" src/report/download.test.ts", "report": { "format": "junit" } }
     },
     {
       "id": "T3",
@@ -589,7 +642,7 @@ Rollback: revert the branch; nothing is migrated.
       "description": "README only; no behaviour to test.",
       "dependsOn": ["T2"],
       "files": ["README.md"],
-      "test": { "command": "npx markdownlint-cli2 README.md" }
+      "test": { "command": "npx --no markdownlint-cli2 README.md" }
     }
   ]
 }
@@ -608,6 +661,13 @@ Rollback: revert the branch; nothing is migrated.
 - Other tools put their own data in fields whose names start with `x-`, on the plan or on a task.
 
 ## Changelog
+
+- **1.4** (2026-12-30): `test.report` (JUnit XML, [§4.8](#48-test-reports)) is required for `code` tasks, and
+  red and green are proven from the report as well as the exit code: red needs a failing test from
+  `testFiles` (or a compile-only red for a brand-new file), green needs a test from `testFiles` that ran and
+  passed, no failures, and every test that failed at red passing. This tightens 1.3 without a new format id
+  because the format is still a draft and no release has shipped; plans must add a report to every `code`
+  task. New event fields `report`, `redKind`, `failedTests`.
 
 - **1.3** (2026-12-30): additive. A writer MUST NOT name an `outputs` folder that the build or test runner
   loads files from, and `approve` flags every plan with `outputs` so the person checks it.

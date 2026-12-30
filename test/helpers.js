@@ -45,8 +45,10 @@ export const approved = (plan, by = 'founder') => ({
   ...plan, status: 'approved', approval: { by, at: '2026-12-30T10:00:00Z', revision: plan.revision, digest: planDigest(plan) },
 });
 
-// A test command that is portable across sh and cmd.exe: run a node test file.
-export const nodeTest = (file) => `node --test ${file}`;
+// A test command that is portable across sh and cmd.exe: run a node test file, with a JUnit report in {report}.
+export const nodeTest = (file) => `node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination="{report}/junit.xml" ${file}`;
+export const NODE_TEST = nodeTest('test/greet.test.mjs');
+export const REPORT = { format: 'junit' };
 
 export function demoPlan(extra = {}) {
   return {
@@ -65,7 +67,7 @@ export function demoPlan(extra = {}) {
         files: ['src/greet.mjs'],
         testFiles: ['test/greet.test.mjs'],
         acceptance: [{ id: 'T1.A1', criterion: "greet('Ada') returns 'Hello, Ada!'" }],
-        test: { command: nodeTest('test/greet.test.mjs') },
+        test: { command: nodeTest('test/greet.test.mjs'), report: REPORT },
       },
       {
         id: 'T2',

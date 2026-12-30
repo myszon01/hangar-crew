@@ -18,6 +18,8 @@ const errorsOf = (mutate, plan = approved(demoPlan())) => {
 };
 const has = (errors, re) => assert.ok(errors.some((e) => re.test(e)), `expected an error matching ${re}, got:\n${errors.join('\n')}`);
 
+const NODE_WARNING = 'tasks[0] (T1).test: node:test\'s JUnit report names no file or class, so tests cannot be traced to testFiles; only the match of red\'s failing tests at green guards against a run that tests nothing. Keep the command to the task\'s own test files';
+
 test('the skill ships the same spec as docs/plan-format.md', () => {
   assert.equal(read('../packs/crew-core/skills/hangar-plan/references/plan-format.md'), SPEC,
     'copy docs/plan-format.md to packs/crew-core/skills/hangar-plan/references/plan-format.md');
@@ -43,8 +45,9 @@ test('the verdict and response examples in the spec are valid', () => {
 });
 
 test('the demo plan is valid as a draft and approved', () => {
-  assert.deepEqual(checkPlan(demoPlan()), { errors: [], warnings: [] });
-  assert.deepEqual(checkPlan(approved(demoPlan())), { errors: [], warnings: [] });
+  // The demo plan runs node:test, whose report cannot be traced to files: that is the one warning.
+  assert.deepEqual(checkPlan(demoPlan()), { errors: [], warnings: [NODE_WARNING] });
+  assert.deepEqual(checkPlan(approved(demoPlan())), { errors: [], warnings: [NODE_WARNING] });
 });
 
 test('fences: ``` or ~~~, indented up to three spaces; a block inside a longer fence is an example', () => {
@@ -69,7 +72,7 @@ test('unknown fields are warnings; x- fields are not reported', () => {
   plan.tasks[1].fils = [];
   const { errors, warnings } = checkPlan(plan);
   assert.deepEqual(errors, []);
-  assert.deepEqual(warnings, ['plan: unknown field "owner"', 'tasks[1] (T2): unknown field "fils"']);
+  assert.deepEqual(warnings, ['plan: unknown field "owner"', NODE_WARNING, 'tasks[1] (T2): unknown field "fils"']);
 });
 
 test('approval: digest, revision, open decisions', () => {
@@ -105,7 +108,7 @@ test('roles: known, filling the right slot, plan tasks owned by the planner', ()
   ts.tasks[0].owner = 'typescript-developer';
   assert.deepEqual(checkPlan(ts).errors, []);
   assert.match(checkPlan(ts).warnings[0], /pack "typescript" was not given/);
-  assert.deepEqual(checkPlan(ts, { packs: [{ name: 'typescript', roles: [{ name: 'typescript-developer', fills: 'owner' }] }] }), { errors: [], warnings: [] });
+  assert.deepEqual(checkPlan(ts, { packs: [{ name: 'typescript', roles: [{ name: 'typescript-developer', fills: 'owner' }] }] }), { errors: [], warnings: [NODE_WARNING] });
   has(checkPlan(ts, { packs: [{ name: 'typescript', roles: [] }] }).errors, /no role "typescript-developer"/);
   has(errorsOf((p) => { p.packs = ['typescript']; }, demoPlan()), /must include "crew-core"/);
 });

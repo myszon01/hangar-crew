@@ -6,7 +6,7 @@ import { after, test } from 'node:test';
 import { approvalSummary } from '../packs/crew-core/skills/hangar-plan/scripts/hangar.mjs';
 import { checkPlan, planDigest, taskDigest } from '../packs/crew-core/skills/hangar-plan/scripts/plan.mjs';
 import { appendEvent, checkOverrides, repairHead } from '../packs/crew-core/skills/hangar-plan/scripts/runlog.mjs';
-import { GREET_TEST, approved, cleanup, demoPlan, hangar, planMarkdown, repo } from './helpers.js';
+import { GREET_TEST, NODE_TEST, approved, cleanup, demoPlan, hangar, planMarkdown, repo } from './helpers.js';
 
 after(cleanup);
 const PLAN = '.hangar/plans/greeting.md';
@@ -48,7 +48,7 @@ test('the whole loop: red → green → changes → green with a response → ap
 
   // The reviewer gets the red log and the diff.
   const brief = hangar(dir, 'brief', PLAN, 'T1', '--role', 'reviewer').stdout;
-  assert.match(brief, /Red run \(exit code 1\)/);
+  assert.match(brief, /Red run \(exit code 1; report: 0 test\(s\) ran, 1 whole test file failed to load\)/);
   assert.match(brief, /\+export const greet/);
 
   r = hangar(dir, 'review', PLAN, 'T1', '-', { input: CHANGES });
@@ -88,13 +88,13 @@ test('the whole loop: red → green → changes → green with a response → ap
   const log = events(dir);
   assert.deepEqual(log.map((e) => e.seq), log.map((_, i) => i + 1));
   const reds = log.filter((e) => e.type === 'red');
-  assert.equal(reds.at(-1).command, 'node --test test/greet.test.mjs', 'the command is recorded exactly as planned');
+  assert.equal(reds.at(-1).command, NODE_TEST, 'the command is recorded exactly as planned');
   assert.ok(log.filter((e) => e.type === 'review').every((e) => typeof e.tree === 'string'));
 });
 
 test('a command that cannot run is not red', () => {
   const plan = demoPlan();
-  plan.tasks[0].test.command = 'no-such-command-hangar-test';
+  plan.tasks[0].test.command = 'no-such-command-hangar-test {report}';
   const { dir, write } = setup(plan);
   hangar(dir, 'start', PLAN, 'T1');
   write('test/greet.test.mjs', GREET_TEST);
@@ -106,7 +106,7 @@ test('a command that cannot run is not red', () => {
 test('quotes, && and $VARS reach the shell exactly once, as written in the plan', () => {
   const plan = demoPlan();
   // Fails only if the inner quotes survive: the argument must be the single string "a b".
-  plan.tasks[0].test.command = 'node -e "process.exit(process.argv[1] === \'a b\' ? 0 : 1)" "a b" && node --test test/greet.test.mjs';
+  plan.tasks[0].test.command = 'node -e "process.exit(process.argv[1] === \'a b\' ? 0 : 1)" "a b" && ' + NODE_TEST;
   const { dir, write } = setup(plan);
   hangar(dir, 'start', PLAN, 'T1');
   write('test/greet.test.mjs', GREET_TEST);
@@ -234,7 +234,7 @@ import { writeFileSync as write } from 'node:fs';
 
 test('files the test run writes are reported and left out; replies saved under .hangar/ do not touch the tree', () => {
   const plan = demoPlan({ outputs: ['out/**'] });
-  plan.tasks[0].test.command = 'node -e "require(\'fs\').mkdirSync(\'out\',{recursive:true});require(\'fs\').writeFileSync(\'out/report.txt\', String(Date.now()))" && node --test test/greet.test.mjs';
+  plan.tasks[0].test.command = 'node -e "require(\'fs\').mkdirSync(\'out\',{recursive:true});require(\'fs\').writeFileSync(\'out/report.txt\', String(Date.now()))" && ' + NODE_TEST;
   const { dir, write } = setup(plan);
   toGreen(dir, write);
   let r = hangar(dir, 'green', PLAN, 'T1');
@@ -334,7 +334,7 @@ export const greet = (n) => \`Hello, \${n}!\`;
 
 test('a run that rewrites a file that is not output proves nothing', () => {
   const plan = demoPlan();
-  plan.tasks[0].test.command = 'node -e "require(\'fs\').writeFileSync(\'README.md\', String(Date.now()))" && node --test test/greet.test.mjs';
+  plan.tasks[0].test.command = 'node -e "require(\'fs\').writeFileSync(\'README.md\', String(Date.now()))" && ' + NODE_TEST;
   const { dir, write } = setup(plan);
   hangar(dir, 'start', PLAN, 'T1');
   write('test/greet.test.mjs', GREET_TEST);
@@ -364,7 +364,7 @@ test('check warns about a link that leads outside the project', { skip: process.
 
 test('a run that creates a config file the test runner loads by itself is a change to the tests', () => {
   const plan = demoPlan();
-  plan.tasks[0].test.command = 'node -e "require(\'fs\').writeFileSync(\'conftest.py\', \'\')" && node --test test/greet.test.mjs';
+  plan.tasks[0].test.command = 'node -e "require(\'fs\').writeFileSync(\'conftest.py\', \'\')" && ' + NODE_TEST;
   const { dir, write } = setup(plan);
   hangar(dir, 'start', PLAN, 'T1');
   write('test/greet.test.mjs', GREET_TEST);
@@ -424,7 +424,7 @@ test('plan outputs live only in folders of their own, and the approval prompt li
 
 test('a run that overwrites an existing file is a change even if it looks like output', () => {
   const plan = demoPlan();
-  plan.tasks[0].test.command = 'node -e "require(\'fs\').writeFileSync(\'expected.log\', \'weakened\')" && node --test test/greet.test.mjs';
+  plan.tasks[0].test.command = 'node -e "require(\'fs\').writeFileSync(\'expected.log\', \'weakened\')" && ' + NODE_TEST;
   const { dir, git, write } = setup(plan);
   write('expected.log', 'the fixture a test compares against\n');
   git('add', 'expected.log');
@@ -446,9 +446,9 @@ test('an output folder that already exists is refused before the plan starts', (
 
 test('a make include a run plants (local.mk) or a root .log is a change, never output', { skip: process.platform === 'win32' && 'needs make' }, () => {
   const plan = demoPlan();
-  plan.tasks[0].test.command = 'make -s check';
+  plan.tasks[0].test.command = 'make -s check REPORT="{report}"';
   const { dir, write } = setup(plan);
-  write('Makefile', '-include local.mk\nTEST ?= node --test test/greet.test.mjs\ncheck:\n\t$(TEST)\n');
+  write('Makefile', `-include local.mk\nTEST ?= ${NODE_TEST.replace('{report}', '$(REPORT)')}\ncheck:\n\t$(TEST)\n`);
   hangar(dir, 'start', PLAN, 'T1');
   write('test/greet.test.mjs', GREET_TEST);
   assert.equal(hangar(dir, 'red', PLAN, 'T1').status, 0);
@@ -466,9 +466,9 @@ export const greet = () => 'wrong';
 test('a run that writes any file outside the plan\'s outputs (a GNUmakefile that takes over the test) is a change to the tests', { skip: process.platform === 'win32' && 'needs make' }, () => {
   const plan = demoPlan();
   // `make check` prefers GNUmakefile over Makefile. The code writes one that makes the check pass.
-  plan.tasks[0].test.command = 'make -s check';
+  plan.tasks[0].test.command = 'make -s check REPORT="{report}"';
   const { dir, write } = setup(plan);
-  write('Makefile', 'check:\n\tnode --test test/greet.test.mjs\n');
+  write('Makefile', `check:\n\t${NODE_TEST.replace('{report}', '$(REPORT)')}\n`);
   hangar(dir, 'start', PLAN, 'T1');
   write('test/greet.test.mjs', GREET_TEST);
   assert.equal(hangar(dir, 'red', PLAN, 'T1').status, 0);
@@ -486,7 +486,7 @@ export const greet = () => 'wrong';
 
 test('default and planned outputs are output; everything else a run writes is not', () => {
   const plan = demoPlan({ outputs: ['reports/**'] });
-  plan.tasks[0].test.command = 'node -e "const fs=require(\'fs\');fs.mkdirSync(\'coverage\',{recursive:true});fs.writeFileSync(\'coverage/lcov.info\',String(Date.now()));fs.mkdirSync(\'reports\',{recursive:true});fs.writeFileSync(\'reports/r.json\',String(Date.now()))" && node --test test/greet.test.mjs';
+  plan.tasks[0].test.command = 'node -e "const fs=require(\'fs\');fs.mkdirSync(\'coverage\',{recursive:true});fs.writeFileSync(\'coverage/lcov.info\',String(Date.now()));fs.mkdirSync(\'reports\',{recursive:true});fs.writeFileSync(\'reports/r.json\',String(Date.now()))" && ' + NODE_TEST;
   const { dir, write } = setup(plan);
   toGreen(dir, write);
   const r = hangar(dir, 'green', PLAN, 'T1');
