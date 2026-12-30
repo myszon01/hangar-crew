@@ -73,7 +73,7 @@ test('crew-core: the roles /plan and /build delegate to exist', async () => {
 
 const LANGUAGE_PACKS = {
   typescript: { languages: ['typescript', 'javascript'], skill: 'typescript-conventions', must: [/CI=true/, /--incremental false/, /\.tsbuildinfo/] },
-  java: { languages: ['java'], skill: 'java-conventions', must: [/\.\/mvnw/, /\.\/gradlew/, /--offline/, /--rerun/, /failIfNoSpecifiedTests/, /Tests run: 0/, /failsafe\.failIfNoSpecifiedTests/] },
+  java: { languages: ['java'], skill: 'java-conventions', must: [/\.\/mvnw/, /\.\/gradlew/, /--offline/, /--rerun/, /failIfNoSpecifiedTests/, /Tests run: 0/, /failsafe\.failIfNoSpecifiedTests/, /Never `-q`/] },
 };
 
 for (const [name, want] of Object.entries(LANGUAGE_PACKS)) {
@@ -87,6 +87,7 @@ for (const [name, want] of Object.entries(LANGUAGE_PACKS)) {
     assert.deepEqual(bundle.skills.map((s) => s.name), [want.skill]);
     const skill = readFileSync(path.join(root, name, 'skills', want.skill, 'SKILL.md'), 'utf8');
     for (const must of want.must) assert.match(skill, must);
+    if (name === 'java') assert.doesNotMatch(skill, /mvnw -q|mvn -q/, 'a quiet Maven run hides whether tests ran');
     for (const agent of bundle.agents) {
       assert.match(agent.body, new RegExp(`\`${want.skill}\` skill`), `${agent.name} reads the conventions`);
       assert.match(agent.body, /crew-core/, `${agent.name} keeps crew-core's rules`);

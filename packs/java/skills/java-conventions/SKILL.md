@@ -28,14 +28,14 @@ One test class or one method, non-interactive, exit code 0 only when the tests p
 
 | build | one class | one method |
 |-------|-----------|------------|
-| Maven | `./mvnw -q -B -o test -Dtest=GreeterTest -Dsurefire.failIfNoSpecifiedTests=true` | `-Dtest='GreeterTest#greetsByName'` (see below: prefer the class) |
+| Maven | `./mvnw -B -o test -Dtest=GreeterTest -Dsurefire.failIfNoSpecifiedTests=true` | `-Dtest='GreeterTest#greetsByName'` (see below: prefer the class) |
 | Maven, one module | add `-pl core -am` | |
 | Gradle | `./gradlew test --offline --console=plain --tests 'com.example.GreeterTest'` | `--tests 'com.example.GreeterTest.greetsByName'` |
 | Gradle, one module | `./gradlew :core:test --offline …` | |
 
 - Integration tests (`*IT`, run by Maven Failsafe in `verify`, or a separate Gradle task such as
   `integrationTest`) are not unit tests: for one IT class use
-  `./mvnw -q -B -o verify -Dit.test=OrderIT -Dtest=NoUnitTests -Dsurefire.failIfNoSpecifiedTests=false -Dfailsafe.failIfNoSpecifiedTests=true`
+  `./mvnw -B -o verify -Dit.test=OrderIT -Dtest=NoUnitTests -Dsurefire.failIfNoSpecifiedTests=false -Dfailsafe.failIfNoSpecifiedTests=true`
   only when the project already runs Failsafe, and say in the plan that it needs what the ITs need (a
   database, a container). Prefer unit tests for red and green.
 - Use the wrapper; fall back to `mvn`/`gradle` only when the project has no wrapper.
@@ -43,6 +43,9 @@ One test class or one method, non-interactive, exit code 0 only when the tests p
   local cache is cold, a person primes it once (`./mvnw dependency:go-offline`, `./gradlew build`). Never
   add repositories or plugins to make a run work.
 - Batch mode: `-B` (Maven) and `--console=plain` (Gradle) keep output readable and the run non-interactive.
+  Never `-q` on a test command: a quiet Maven run that passes prints no `Tests run:` line, so nobody can see
+  whether tests ran. A run that executes nothing also leaves the previous run's reports in
+  `target/surefire-reports/` or `build/test-results/`, so an old report proves nothing about this run.
 - A filter that matches nothing must fail. Gradle fails on its own ("No tests found for given includes").
   Maven fails only for a **class** filter, with `-Dsurefire.failIfNoSpecifiedTests=true`: a method filter
   (`Class#method`) whose method does not exist prints `Tests run: 0` and exits 0. So for Maven, filter by class in
@@ -60,7 +63,7 @@ Anywhere else, the test must compile and fail on an assertion.
 ## Checks (for `checks`)
 
 Put the project's full build and its analysis in the plan's `checks`, not in a task's test command:
-`./mvnw -q -B -o verify` or `./gradlew check --offline --console=plain`. They run once every task is done.
+`./mvnw -B -o verify` or `./gradlew check --offline --console=plain`. They run once every task is done.
 
 ## Run output
 
