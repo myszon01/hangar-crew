@@ -1,0 +1,48 @@
+{
+  "name": "crew-core",
+  "version": "0.1.0",
+  "description": "Hangar Crew core pack: planner, tester, developer and reviewer roles, and the /plan and /build commands for a red → green → review loop.",
+  "author": {
+    "name": "myszon01"
+  },
+  "license": "MIT",
+  "repository": "https://github.com/myszon01/hangar-crew",
+  "keywords": [
+    "hangar-pack",
+    "hangar-crew",
+    "plan",
+    "tdd",
+    "code-review",
+    "subagents"
+  ],
+  "targets": [
+    "claude",
+    "opencode",
+    "pi",
+    "codex"
+  ],
+  "npm": {
+    "scope": "@myszon01"
+  },
+  "hangar": {
+    "requires": [],
+    "roles": [
+      {
+        "name": "planner",
+        "fills": "planner"
+      },
+      {
+        "name": "tester",
+        "fills": "tester"
+      },
+      {
+        "name": "developer",
+        "fills": "owner"
+      },
+      {
+        "name": "reviewer",
+        "fills": "reviewer"
+      }
+    ]
+  }
+}

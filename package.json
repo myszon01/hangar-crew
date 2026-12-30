@@ -1,46 +1,34 @@
 {
-  "name": "@myszon01/agentic-bundle",
-  "version": "0.2.1",
-  "description": "Write your agentic harness once (instructions, skills, commands, subagents, MCP servers) and ship it to Claude Code, OpenCode, pi, Codex and more.",
+  "name": "@myszon01/hangar-crew",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Hangar Crew: role and prompt packs (planner, tester, developer, reviewer, /plan, /build) for Claude Code, Codex, OpenCode and pi.",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/myszon01/agentic-bundle.git"
+    "url": "git+https://github.com/myszon01/hangar-crew.git"
   },
-  "homepage": "https://github.com/myszon01/agentic-bundle#readme",
+  "homepage": "https://github.com/myszon01/hangar-crew#readme",
   "type": "module",
-  "bin": {
-    "agentic-bundle": "bin/agentic-bundle.js"
-  },
-  "files": [
-    "bin",
-    "lib",
-    "harness",
-    "docs"
-  ],
   "scripts": {
     "test": "node --test",
-    "validate": "node bin/agentic-bundle.js validate",
-    "build": "node bin/agentic-bundle.js build all",
-    "build:npm": "node bin/agentic-bundle.js build all --npm",
-    "init": "node scripts/init.js",
-    "approve": "node scripts/approve.js",
-    "version": "node scripts/sync-version.js && git add harness/bundle.json"
+    "validate": "node scripts/each-pack.mjs validate",
+    "build": "node scripts/each-pack.mjs build all --out dist"
   },
   "engines": {
     "node": ">=24"
   },
   "keywords": [
+    "hangar-pack",
     "agents",
     "claude-code",
     "opencode",
     "pi",
     "codex",
     "skills",
-    "mcp",
-    "agents-md"
+    "subagents"
   ],
   "license": "MIT",
-  "publishConfig": {
-    "access": "public"
+  "devDependencies": {
+    "@myszon01/agentic-bundle": "^0.2.0"
   }
 }

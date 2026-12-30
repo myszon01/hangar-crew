@@ -1,6 +1,11 @@
-# agentic-bundle — contributor notes
+# hangar-crew — contributor notes
 
-- Zero runtime dependencies; Node >= 24 (CI tests 24 LTS and 26 current; `.nvmrc` pins the newest), ESM. Keep it that way.
-- `harness/` is example *content* (replaced in repos made from this template; tests use `test/fixtures/harness`); `lib/` is the tool. Tool-specific knowledge belongs only in `lib/targets/<id>.js` (and tool names in `lib/tools.js`).
-- Adapters return entries (`file` / `block` / `json`); never write to disk from an adapter.
-- Run `npm test` and `node bin/agentic-bundle.js validate` before committing. Update `docs/targets.md` when a target's paths change.
+- Zero runtime dependencies; Node >= 24, ESM. agentic-bundle (`@myszon01/agentic-bundle`) is the only dev
+  dependency. Keep it that way.
+- Each folder in `packs/` is one agentic-bundle harness (one pack), with `"hangar-pack"` in its keywords.
+  Tool-specific knowledge belongs in agentic-bundle, not in packs: if a target lacks something, record the
+  gap (pull request and Notion) instead of working around it here.
+- `docs/plan-format.md` is the versioned spec Agent Hangar reads. Change it and
+  `packs/crew-core/skills/hangar-plan/references/plan-format.md` together, update the checker
+  (`check-plan.mjs`) and the changelog, and bump the format to `hangar-plan/2` for anything not additive.
+- Run `npm test` and `npm run validate` before committing.
