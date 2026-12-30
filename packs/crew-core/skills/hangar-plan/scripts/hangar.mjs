@@ -12,7 +12,7 @@ import {
   checkPlanFile, extractBlock, isStr, limits, planDigest, readPack, taskDigest, writePlanFile,
 } from './plan.mjs';
 import {
-  ACTIONS, BLOCKING, REASONS, appendEvent, checkResponse, checkVerdict, numberFindings, readEvents, readyTasks,
+  ACTIONS, BLOCKING, REASONS, appendEvent, checkOverrides, checkResponse, checkVerdict, numberFindings, readEvents, readyTasks,
   reduce, runDir, runLogPath, runStatus,
 } from './runlog.mjs';
 import { changedFiles, diff, inside, outside, projectRoot, relToRoot, snapshot } from './worktree.mjs';
@@ -84,7 +84,9 @@ function load(planFile, opts = {}) {
   const events = readEvents(log);
   const state = reduce(plan, events);
   const exclude = planRel.startsWith('.hangar/') ? [] : [planRel];
-  return { plan, warnings, root, planFile, planRel, log, events, state, snap: () => snapshot(root, { exclude }) };
+  // Files the plan's own test and check runs wrote (reports, caches): they are no one's change.
+  const runWrote = [...new Set(events.flatMap((e) => e.wrote ?? []))];
+  return { plan, warnings, root, planFile, planRel, log, events, state, runWrote, snap: () => snapshot(root, { exclude }) };
 }
 
 function forRun(ctx, taskId) {
@@ -106,16 +108,25 @@ function escalate(ctx, task, reason, summary, question) {
 
 const logFile = (ctx, task, phase) => path.join(runDir(ctx.root), ctx.plan.id, `${task.id}-${phase}-${ctx.events.length + 1}.log`);
 
-async function runTest(ctx, task, phase) {
+/** Run a command, and find the files it wrote by snapshotting the tree before and after. */
+async function runAndWatch(ctx, command, { cwd = '.', timeoutSeconds = 600, log }) {
   const tree = ctx.snap(); // before the run: the code that is tested, not what the run writes
-  const cwd = path.join(ctx.root, task.test.cwd ?? '.');
-  const log = logFile(ctx, task, phase);
-  const r = await runCommand(task.test.command, { cwd, timeoutSeconds: task.test.timeoutSeconds ?? 600, log });
-  return { tree, result: r, run: {
-    command: task.test.command, cwd: task.test.cwd ?? '.', exitCode: r.exitCode, timedOut: r.timedOut,
-    durationMs: r.durationMs, log: relToRoot(ctx.root, log), ...(r.error && { error: r.error }), ...(r.notFound && { notFound: true }),
+  const r = await runCommand(command, { cwd: path.join(ctx.root, cwd), timeoutSeconds, log });
+  const wrote = changedFiles(ctx.root, tree, ctx.snap());
+  if (wrote.length) {
+    note(`the run wrote ${wrote.join(', ')}: these are left out of the scope checks; add them to .gitignore`);
+  }
+  return { tree, run: {
+    command, cwd, exitCode: r.exitCode, timedOut: r.timedOut, durationMs: r.durationMs, log: relToRoot(ctx.root, log),
+    ...(r.error && { error: r.error }), ...(r.notFound && { notFound: true }), wrote,
   } };
 }
+
+const runTest = (ctx, task, phase) => runAndWatch(ctx, task.test.command,
+  { cwd: task.test.cwd, timeoutSeconds: task.test.timeoutSeconds ?? 600, log: logFile(ctx, task, phase) });
+
+/** Changed files that count: not those a test or check run wrote. */
+const changedByRoles = (ctx, from, to) => changedFiles(ctx.root, from, to).filter((f) => !ctx.runWrote.includes(f));
 
 // ---------------------------------------------------------------- commands
 
@@ -156,6 +167,10 @@ const commands = {
 
   next({ pos: [file], opts }) {
     const ctx = load(file, opts);
+    if (ctx.plan.status !== 'approved') {
+      note(`the plan is "${ctx.plan.status}": no task runs until a person approves it`);
+      return 0;
+    }
     const [id] = readyTasks(ctx.plan, ctx.state.tasks);
     if (id) out(id);
     return 0;
@@ -175,7 +190,7 @@ const commands = {
     const ctx = load(file, opts);
     const s = ctx.state.tasks.get(id);
     if (!s?.base) throw new Usage(`task "${id}" has not started`);
-    process.stdout.write(diff(ctx.root, s.base, ctx.snap()));
+    process.stdout.write(diff(ctx.root, s.base, ctx.snap(), { exclude: ctx.runWrote }));
     return 0;
   },
 
@@ -214,20 +229,25 @@ const commands = {
     if (!['started', 'rework'].includes(s.status)) throw new Usage(`${id} is ${s.status}; red runs after start, or in rework`);
     const ref = (s.status === 'rework' && (s.greenTree ?? s.redTree)) || s.base;
     const { tree, run } = await runTest(ctx, task, 'red');
-    const changed = changedFiles(ctx.root, ref, tree);
+    const changed = changedByRoles(ctx, ref, tree);
     const outOfScope = outside(changed, task.testFiles);
     const testFilesChanged = inside(changed, task.testFiles).length > 0;
     const exit = run.exitCode;
     const notRun = couldNotRun(run);
     const failed = Number.isInteger(exit) && exit !== 0 && !notRun;
-    const proven = failed && testFilesChanged && outOfScope.length === 0;
+    // In rework the tester answers review findings, and a test for behaviour that already works passes at
+    // once: there red is the tests changing, and nothing else, whatever the exit code.
+    const reworkTests = s.status === 'rework' && Number.isInteger(exit) && !notRun && testFilesChanged && outOfScope.length === 0;
+    const proven = (failed && testFilesChanged && outOfScope.length === 0) || reworkTests;
     const why = proven ? undefined
       : outOfScope.length ? `files outside testFiles changed: ${outOfScope.join(', ')}`
         : !testFilesChanged ? 'no file in testFiles changed: there are no new tests'
-          : run.timedOut ? 'the command timed out' : notRun ? `exit code ${exit}: the command could not run` : 'the command passed';
+          : run.timedOut ? 'the command timed out' : notRun ? `${run.notFound ? run.error : `exit code ${exit}`}: the command could not run` : 'the command passed';
     const attempt = s.attempts.red + 1;
-    record(ctx, task, { type: 'red', by: 'runner', attempt, tree, ...run, changed, outOfScope, testFilesChanged, proven, ...(why && { summary: why }) });
-    note(`red ${proven ? 'proven' : `NOT proven: ${why}`} (exit code ${exit ?? 'none'}; log ${run.log})`);
+    record(ctx, task, { type: 'red', by: 'runner', attempt, tree, ...run, changed, outOfScope, testFilesChanged, proven,
+      ...(reworkTests && { rework: true }), ...(why && { summary: why }) });
+    const how = reworkTests && !failed ? 'accepted for rework: only the tests changed, and they pass already' : 'proven';
+    note(`red ${proven ? how : `NOT proven: ${why}`} (exit code ${exit ?? 'none'}; log ${run.log})`);
     if (proven) return 0;
     if (attempt >= limits(ctx.plan).maxAttempts) return escalate(ctx, task, outOfScope.length ? 'out-of-scope' : 'red-unproven', why);
     return 1;
@@ -239,7 +259,7 @@ const commands = {
     const from = kind === 'code' ? ['red', 'green', 'rework'] : ['started', 'green', 'rework'];
     if (!from.includes(s.status)) throw new Usage(`${id} is ${s.status}; green runs after ${kind === 'code' ? 'red' : 'start'} or in rework`);
     let response;
-    if (s.lastReview?.verdict === 'changes' && !s.responded) {
+    if (s.openFindings.length && !s.responded) {
       if (!opts.response) throw new Usage(`${id} has open findings (${s.openFindings.join(', ')}): pass the developer's reply with --response`);
       const block = extractBlock(readInput(opts.response), 'hangar-response');
       const errors = block.error ? [block.error] : checkResponse(block.value, s.openFindings);
@@ -250,10 +270,10 @@ const commands = {
       response = block.value;
     }
     const { tree, run } = await runTest(ctx, task, 'green');
-    const changed = changedFiles(ctx.root, s.base, tree);
+    const changed = changedByRoles(ctx, s.base, tree);
     const allowed = kind === 'code' ? [...task.files, ...task.testFiles] : task.files;
     const outOfScope = outside(changed, allowed);
-    const testsChanged = kind === 'code' ? inside(changedFiles(ctx.root, s.redTree, tree), task.testFiles) : [];
+    const testsChanged = kind === 'code' ? inside(changedByRoles(ctx, s.redTree, tree), task.testFiles) : [];
     const proven = run.exitCode === 0 && outOfScope.length === 0 && testsChanged.length === 0;
     const why = proven ? undefined
       : testsChanged.length ? `the tests changed after red: ${testsChanged.join(', ')}`
@@ -275,8 +295,9 @@ const commands = {
     if (kind === 'plan') throw new Usage(`${id} is a plan task; use child`);
     if (s.status !== 'green') throw new Usage(`${id} is ${s.status}; a review needs green first`);
     if (!reply) throw new Usage('give the reviewer\'s reply file, or - for stdin');
-    const tree = ctx.snap();
-    if (tree !== s.greenTree) throw new Usage(`the working tree changed since green (${s.greenTree.slice(0, 12)} → ${tree.slice(0, 12)}); run green again before the review`);
+    const since = changedByRoles(ctx, s.greenTree, ctx.snap());
+    if (since.length) throw new Usage(`files changed since green (${since.join(', ')}); run green again before the review. Keep replies out of the checkout: pass them on stdin (-) or save them under .hangar/`);
+    const tree = s.greenTree;
     const block = extractBlock(readInput(reply), 'hangar-verdict');
     const errors = block.error ? [block.error] : checkVerdict(block.value);
     if (errors.length) {
@@ -334,15 +355,13 @@ const commands = {
     let failed = 0;
     for (const [i, c] of (ctx.plan.checks ?? []).entries()) {
       const name = c.name ?? `checks[${i}]`;
-      const tree = ctx.snap();
       const log = path.join(runDir(ctx.root), ctx.plan.id, `check-${i + 1}-${ctx.events.length + 1 + i}.log`);
-      const r = await runCommand(c.command, { cwd: path.join(ctx.root, c.cwd ?? '.'), timeoutSeconds: c.timeoutSeconds ?? 600, log });
-      const proven = r.exitCode === 0;
+      const { tree, run } = await runAndWatch(ctx, c.command, { cwd: c.cwd ?? '.', timeoutSeconds: c.timeoutSeconds ?? 600, log });
+      const proven = run.exitCode === 0;
       if (!proven) failed++;
       appendEvent(ctx.log, { type: 'check', by: 'runner', revision: ctx.plan.revision, digest: ctx.plan.approval.digest, name,
-        command: c.command, cwd: c.cwd ?? '.', exitCode: r.exitCode, timedOut: r.timedOut, durationMs: r.durationMs,
-        log: relToRoot(ctx.root, log), tree, proven, ...(!proven && { reason: 'check-failed' }) });
-      note(`check ${name}: ${proven ? 'passed' : `FAILED (exit code ${r.exitCode ?? 'none'})`}`);
+        ...run, tree, proven, ...(!proven && { reason: 'check-failed' }) });
+      note(`check ${name}: ${proven ? 'passed' : `FAILED (exit code ${run.exitCode ?? 'none'})`}`);
     }
     return failed ? 1 : 0;
   },
@@ -355,7 +374,7 @@ const commands = {
     const open = (ctx.plan.decisions ?? []).filter((d) => d.status === 'open');
     if (open.length) throw new Usage(`answer the open decisions first: ${open.map((d) => d.id).join(', ')}`);
     const digest = planDigest(ctx.plan);
-    note(`${ctx.plan.title}\n  ${ctx.plan.id} revision ${ctx.plan.revision}, ${ctx.plan.tasks.length} task(s), ${digest}`);
+    note(approvalSummary(ctx.plan, digest));
     if (!(await confirm(`Type the plan id (${ctx.plan.id}) to approve it as ${opts.by}: `, ctx.plan.id))) return 1;
     const approved = { ...ctx.plan, status: 'approved', approval: { by: opts.by, at: now(), revision: ctx.plan.revision, digest } };
     writePlanFile(ctx.planFile, approved);
@@ -374,7 +393,11 @@ const commands = {
     if (!(Number.isInteger(grantRounds) && grantRounds >= 0 && grantRounds <= 3)) throw new Usage('--grant 0–3');
     const iv = { id: `${id}.I${s.interventions.length + 1}`, at: now(), by: opts.by, action: opts.action,
       ...(opts.note && { note: opts.note }), ...(grantRounds && { grantRounds }) };
-    if (opts.override) iv.overrides = opts.override.split(',');
+    if (opts.override) {
+      iv.overrides = opts.override.split(',').filter(Boolean);
+      const errors = checkOverrides(ctx.events, id, iv.overrides);
+      if (errors.length) throw new Usage(errors.join('; '));
+    }
     if (opts.action === 'accept-owner' && !s.greenTree) throw new Usage('accept-owner needs a green run to accept');
     if (opts.action === 'reassign') {
       const m = /^(tester|owner|reviewer)=([^:]+)(?::(.+))?$/.exec(opts.reassign ?? '');
@@ -401,6 +424,20 @@ const commands = {
 // ---------------------------------------------------------------- helpers
 
 const now = () => new Date().toISOString().replace(/\.\d+Z$/, 'Z');
+
+/** What a person authorizes by approving: above all, every command the runner will execute. */
+export function approvalSummary(plan, digest) {
+  const cmd = (c) => `${c.command}${c.cwd ? `   (in ${c.cwd})` : ''}`;
+  const lines = [`${plan.title}`, `  ${plan.id} revision ${plan.revision}, ${plan.tasks.length} task(s), ${digest}`, '',
+    'Approving lets the runner execute these commands in this checkout:'];
+  for (const t of plan.tasks) {
+    if (t.test) lines.push(`  ${t.id} test:  ${cmd(t.test)}`);
+    if (t.kind === 'plan') lines.push(`  ${t.id} child plan: ${t.plan} (approved on its own)`);
+  }
+  for (const [i, c] of (plan.checks ?? []).entries()) lines.push(`  check ${c.name ?? `checks[${i}]`}:  ${cmd(c)}`);
+  const writes = plan.tasks.filter((t) => t.files).map((t) => `  ${t.id} (${t.owner}): ${[...t.files, ...(t.testFiles ?? [])].join(', ')}`);
+  return [...lines, '', 'and lets the roles change:', ...writes].join('\n');
+}
 
 function requireTerminal(command) {
   if (!process.stdin.isTTY || !process.stderr.isTTY) {
@@ -458,7 +495,8 @@ function brief(ctx, task, s, role) {
     if (red) parts.push(`\n## Red run (exit code ${red.exitCode}) — did the tests fail for the right reason?\n\`\`\`\n${tail(ctx.root, red.log)}\n\`\`\``);
     if (green) parts.push(`\n## Green run (exit code ${green.exitCode}, by the runner)\n\`\`\`\n${tail(ctx.root, green.log, 15)}\n\`\`\``);
     if (green?.response) parts.push(`\n## Developer's response to round ${s.rounds}\n${green.response.responses.map((r) => `- ${r.finding}: ${r.action} — ${r.note}${r.evidence ? ` (${r.evidence})` : ''}`).join('\n')}`);
-    if (s.base && s.greenTree) parts.push(`\n## Diff since the task started\n\`\`\`diff\n${diff(ctx.root, s.base, s.greenTree)}\`\`\``);
+    if (s.base && s.greenTree) parts.push(`\n## Diff since the task started\n\`\`\`diff\n${diff(ctx.root, s.base, s.greenTree, { exclude: ctx.runWrote })}\`\`\``);
+    if (ctx.runWrote.length) parts.push(`\nLeft out of the diff, written by the test runs: ${ctx.runWrote.join(', ')}`);
     parts.push(`\nThis is review round ${s.rounds + 1} of ${limits(ctx.plan).maxReviewRounds + s.grantedRounds}. End your reply with one \`\`\`json hangar-verdict block.`);
   }
   for (const iv of s.interventions.filter((i) => i.note)) parts.push(`\n## Guidance from ${iv.by}\n${iv.note}`);
@@ -467,7 +505,8 @@ function brief(ctx, task, s, role) {
 
 function findingsText(s, title) {
   const f = s.lastReview?.findings ?? [];
-  return `\n## ${title}\n${f.map((x) => `- ${x.id} [${x.severity}] ${x.issue} — ${x.evidence}${x.fix ? ` Fix: ${x.fix}` : ''}`).join('\n')}`;
+  const overridden = new Map(s.interventions.flatMap((iv) => (iv.overrides ?? []).map((id) => [id, iv.by])));
+  return `\n## ${title}\n${f.map((x) => `- ${x.id} [${x.severity}] ${x.issue} — ${x.evidence}${x.fix ? ` Fix: ${x.fix}` : ''}${overridden.has(x.id) ? ` (overridden by ${overridden.get(x.id)}: no answer needed)` : ''}`).join('\n')}`;
 }
 
 export async function main(argv) {

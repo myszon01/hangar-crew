@@ -31,9 +31,12 @@ own in any of those agents; Agent Hangar lets you pick packs per project or per 
   zero-dependency Node script. It runs each step's test command itself and checks which files changed. It
   records every step in an append-only run log (`.hangar/runs/<plan-id>.jsonl`), and every task's state is
   computed from that log.
-- **People decide.** Only a person approves a plan; the approval carries a digest, so any later edit shows.
-  Only a person decides what happens to an escalated task. Outside Agent Hangar, both are `hangar.mjs`
-  commands that refuse to run without an interactive terminal.
+- **People decide.** A person approves a plan, and the approval carries a digest, so any later edit shows.
+  `hangar.mjs approve` first lists every command the runner will execute. A person decides what happens to an
+  escalated task. Outside Agent Hangar, both are `hangar.mjs` commands that refuse to run without an
+  interactive terminal. That check is a guard against accidents, not a security boundary: an agent that can run
+  shell commands as you could get around it. Enforcement needs a runner the agent cannot drive, such as Agent
+  Hangar. (On Windows, Git Bash's mintty shows no terminal to Node.js: use `winpty`, PowerShell or cmd.exe.)
 - **Read-only roles are read-only by configuration**: `planner` and `reviewer` get only
   `read, grep, glob, list` (see the table below for where this is not enforced yet).
 - **Bounded**: at most 3 review rounds per task and a few attempts per red or green step. Only a person can

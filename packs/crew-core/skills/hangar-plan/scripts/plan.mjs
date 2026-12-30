@@ -2,9 +2,11 @@
 // Spec: references/plan-format.md (docs/plan-format.md in the hangar-crew repository). Where they disagree,
 // the spec is right.
 
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { projectRoot } from './worktree.mjs';
 
 export const FORMAT = 'hangar-plan/1';
 export const MAX_REVIEW_ROUNDS = 3;
@@ -64,11 +66,63 @@ export function extractBlock(markdown, tag) {
   if (blocks.length === 0) return { error: `no \`\`\`json ${tag} block found` };
   if (blocks.length > 1) return { error: `found ${blocks.length} \`\`\`json ${tag} blocks (lines ${blocks.map((b) => b.line).join(', ')}); exactly one is allowed` };
   const [b] = blocks;
+  const text = lines.slice(b.start + 1, b.end).join('\n');
+  let value;
   try {
-    return { value: JSON.parse(lines.slice(b.start + 1, b.end).join('\n')), line: b.line, lines, start: b.start, end: b.end };
+    value = JSON.parse(text);
   } catch (e) {
     return { error: `the ${tag} block at line ${b.line} is not valid JSON: ${e.message}` };
   }
+  // JSON.parse keeps the last of two equal keys, so a reader could approve a value the runner never uses.
+  const dup = duplicateKey(text);
+  if (dup) return { error: `the ${tag} block at line ${b.line} has the key ${dup} twice; every key must be unique` };
+  return { value, line: b.line, lines, start: b.start, end: b.end };
+}
+
+/** The path of the first key that appears twice in one object of a valid JSON text, or null. */
+export function duplicateKey(text) {
+  let i = 0;
+  const ws = () => { while (/\s/.test(text[i] ?? '')) i++; };
+  const string = () => {
+    const start = i++;
+    while (text[i] !== '"') i += text[i] === '\\' ? 2 : 1;
+    i++;
+    return JSON.parse(text.slice(start, i));
+  };
+  const value = (where) => {
+    ws();
+    if (text[i] === '{') {
+      i++;
+      const keys = new Set();
+      for (ws(); text[i] !== '}'; ws()) {
+        if (text[i] === ',') { i++; ws(); }
+        const key = string();
+        const at = `${where}${where ? '.' : ''}${key}`;
+        if (keys.has(key)) return JSON.stringify(at);
+        keys.add(key);
+        ws();
+        i++; // ':'
+        const found = value(at);
+        if (found) return found;
+      }
+      i++;
+      return null;
+    }
+    if (text[i] === '[') {
+      i++;
+      for (let n = 0; ; n++) {
+        ws();
+        if (text[i] === ']') { i++; return null; }
+        if (text[i] === ',') i++;
+        const found = value(`${where}[${n}]`);
+        if (found) return found;
+      }
+    }
+    if (text[i] === '"') { string(); return null; }
+    while (i < text.length && !/[\s,\]}]/.test(text[i])) i++;
+    return null;
+  };
+  return value('');
 }
 
 // ---------------------------------------------------------------- digests
@@ -347,6 +401,7 @@ export function checkPlanFile(file, { packs = [], trail = [] } = {}) {
   if (block.error) return { errors: [block.error], warnings: [] };
   const plan = block.value;
   const { errors, warnings } = checkPlan(plan, { packs });
+  if (!errors.length) warnings.push(...ignoredPaths(plan, path.dirname(abs)));
   for (const t of Array.isArray(plan.tasks) ? plan.tasks : []) {
     if (t?.kind !== 'plan' || !isStr(t.plan)) continue;
     const child = path.resolve(path.dirname(abs), t.plan);
@@ -359,6 +414,28 @@ export function checkPlanFile(file, { packs = [], trail = [] } = {}) {
     }
   }
   return { plan, errors, warnings };
+}
+
+/**
+ * Warnings for write-set paths that .gitignore hides. Snapshots leave ignored files out, so a change there is
+ * never seen: a test file there can never prove red, and a source file there is never checked or reviewed.
+ */
+function ignoredPaths(plan, dir) {
+  let root;
+  try {
+    root = projectRoot(dir);
+  } catch {
+    return []; // not in a git checkout: hangar.mjs refuses to run there anyway
+  }
+  const probes = new Map(); // a file name each path or glob would match
+  for (const t of plan.tasks) {
+    for (const [field, list] of [['files', t.files], ['testFiles', t.testFiles]]) {
+      for (const p of list ?? []) probes.set(p.replace(/\*\*|\*|\?/g, 'x'), `${t.id}.${field}: "${p}"`);
+    }
+  }
+  if (!probes.size) return [];
+  const r = spawnSync('git', ['check-ignore', '--stdin', '-z'], { cwd: root, input: [...probes.keys()].join('\0'), encoding: 'utf8' });
+  return (r.stdout ?? '').split('\0').filter(Boolean).map((p) => `${probes.get(p)} is ignored by git (.gitignore): changes there are invisible to the runner, so it can never be proven or reviewed`);
 }
 
 /** Replace the plan block's JSON in its file, keeping everything else. */

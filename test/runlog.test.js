@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { taskDigest } from '../packs/crew-core/skills/hangar-plan/scripts/plan.mjs';
-import { checkResponse, readyTasks, reduce, runStatus } from '../packs/crew-core/skills/hangar-plan/scripts/runlog.mjs';
-import { demoPlan } from './helpers.js';
+import { appendEvent, checkResponse, readEvents, readyTasks, reduce, runStatus } from '../packs/crew-core/skills/hangar-plan/scripts/runlog.mjs';
+import { SCRIPTS, demoPlan } from './helpers.js';
 
 const plan = demoPlan();
 const d1 = taskDigest(plan.tasks[0]);
@@ -78,4 +83,36 @@ test('responses answer every open finding; disputes need evidence', () => {
   assert.match(checkResponse({ responses: [] }, ['T1.R1.F1']).join(), /no answer for T1\.R1\.F1/);
   assert.match(checkResponse({ responses: [{ finding: 'T1.R1.F1', action: 'disputed', note: 'n' }] }, ['T1.R1.F1']).join(), /evidence: required/);
   assert.match(checkResponse({ responses: [{ finding: 'X', action: 'fixed', note: 'n' }] }, ['T1.R1.F1']).join(), /not an open finding/);
+});
+
+test('the run log: parallel appends keep the chain, an unfinished line is dropped, CRLF is fine, a removed last line is found', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'hangar-log-'));
+  try {
+    const log = path.join(dir, 'runs', 'p.jsonl');
+    const script = `import { appendEvent } from ${JSON.stringify(pathToFileURL(path.join(SCRIPTS, 'runlog.mjs')).href)};
+for (let i = 0; i < 25; i++) appendEvent(${JSON.stringify(log)}, { type: 'check', name: 'n' + process.pid + '-' + i });`;
+    const { NODE_TEST_CONTEXT, ...env } = process.env;
+    const runs = Array.from({ length: 4 }, () => new Promise((res) => {
+      spawn(process.execPath, ['--input-type=module', '-e', script], { env, stdio: 'inherit' }).on('close', res);
+    }));
+    assert.deepEqual(await Promise.all(runs), [0, 0, 0, 0]);
+    assert.equal(readEvents(log).length, 100);
+
+    appendFileSync(log, '{"v":1,"seq":101,"type":"che'); // a runner killed mid-write
+    assert.equal(readEvents(log).length, 100);
+    assert.equal(readEvents(log).partial, true);
+    assert.equal(appendEvent(log, { type: 'check', name: 'after' }).seq, 101);
+    assert.equal(readEvents(log).partial, false);
+
+    writeFileSync(log, readFileSync(log, 'utf8').replace(/\n/g, '\r\n')); // core.autocrlf on checkout
+    assert.equal(readEvents(log).length, 101);
+
+    const lines = readFileSync(log, 'utf8').split(/\r?\n/).filter(Boolean);
+    writeFileSync(log, `${lines.slice(0, -1).join('\n')}\n`);
+    assert.throws(() => readEvents(log), /ends at #100 .* events were removed/);
+    writeFileSync(log, `${[...lines.slice(0, -1), lines.at(-1).replace('after', 'edited')].join('\n')}\n`);
+    assert.throws(() => readEvents(log), /does not match/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

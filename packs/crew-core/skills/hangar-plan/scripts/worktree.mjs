@@ -1,7 +1,7 @@
 // Snapshots of the working tree. Never changes the index, HEAD or any file. No dependencies.
 
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, lstatSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -22,21 +22,52 @@ export function relToRoot(root, file) {
   return path.relative(root, dir).split(path.sep).join('/');
 }
 
+// Never trust the repository's own idea of the working tree: the index can mark files skip-worktree or
+// assume-unchanged, and config can add clean filters or an fsmonitor. These settings switch all of that off.
+const RAW = ['-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false', '-c', 'core.ignoreStat=false'];
+
 /**
  * Git tree id of the working tree: tracked and untracked files, .gitignore respected, `.hangar/` and the
- * `exclude` paths (relative to the root) left out. Written through a temporary copy of the index.
+ * `exclude` paths (relative to the root) left out. The tree is built from the bytes on disk, with no filters,
+ * into a temporary empty index, so nothing in the repository's index or config changes what it contains.
  */
 export function snapshot(root, { exclude = [] } = {}) {
-  const index = path.resolve(root, git(['rev-parse', '--git-path', 'index'], { cwd: root }).trim());
+  const skip = ['.hangar', ...exclude];
+  const skipped = (f) => skip.some((p) => f === p || f.startsWith(`${p}/`));
+  const listed = git([...RAW, 'ls-files', '-c', '-o', '--exclude-standard', '-z'], { cwd: root }).split('\0').filter(Boolean);
+  const staged = new Map(); // gitlinks (submodules) keep the commit the index records
+  for (const line of git([...RAW, 'ls-files', '-s', '-z'], { cwd: root }).split('\0').filter(Boolean)) {
+    const [meta, file] = [line.slice(0, line.indexOf('\t')), line.slice(line.indexOf('\t') + 1)];
+    const [mode, sha] = meta.split(' ');
+    if (mode === '160000') staged.set(file, sha);
+  }
+  const files = [];
+  const links = [];
+  const entries = [];
+  for (const file of [...new Set(listed)].sort()) {
+    if (file.endsWith('/') || skipped(file)) continue; // a nested repository, or a path that never counts
+    let st;
+    try { st = lstatSync(path.join(root, file)); } catch { continue; } // deleted
+    if (st.isSymbolicLink()) links.push(file);
+    else if (st.isFile()) files.push({ file, mode: process.platform !== 'win32' && st.mode & 0o111 ? '100755' : '100644' });
+    else if (st.isDirectory() && staged.has(file)) entries.push(`160000 ${staged.get(file)}\t${file}`);
+  }
+  // hash-object reads paths one per line, so a name with a line break is hashed on its own.
+  const plain = files.filter((f) => !f.file.includes('\n'));
+  const shas = plain.length
+    ? git(['hash-object', '-w', '--no-filters', '--stdin-paths'], { cwd: root, input: plain.map((f) => f.file).join('\n') + '\n' }).trim().split('\n')
+    : [];
+  plain.forEach((f, i) => entries.push(`${f.mode} ${shas[i]}\t${f.file}`));
+  for (const f of files.filter((x) => x.file.includes('\n'))) {
+    entries.push(`${f.mode} ${git(['hash-object', '-w', '--no-filters', '--stdin'], { cwd: root, input: readFileSync(path.join(root, f.file)) }).trim()}\t${f.file}`);
+  }
+  for (const file of links) {
+    entries.push(`120000 ${git(['hash-object', '-w', '--no-filters', '--stdin'], { cwd: root, input: readlinkSync(path.join(root, file)) }).trim()}\t${file}`);
+  }
   const dir = mkdtempSync(path.join(tmpdir(), 'hangar-index-'));
-  const tmpIndex = path.join(dir, 'index');
   try {
-    if (existsSync(index)) copyFileSync(index, tmpIndex);
-    const env = { ...process.env, GIT_INDEX_FILE: tmpIndex };
-    const skip = ['.hangar', ...exclude];
-    git(['add', '-A', '--', '.', ...skip.map((p) => `:(exclude,literal)${p}`)], { cwd: root, env });
-    // Paths already tracked stay in the copied index; drop them so they never change the id.
-    git(['rm', '-r', '--cached', '-q', '--ignore-unmatch', '--', ...skip.map((p) => `:(literal)${p}`)], { cwd: root, env });
+    const env = { ...process.env, GIT_INDEX_FILE: path.join(dir, 'index') };
+    git(['update-index', '-z', '--index-info'], { cwd: root, env, input: entries.map((e) => `${e}\0`).join('') });
     return git(['write-tree'], { cwd: root, env }).trim();
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -48,8 +79,8 @@ export function changedFiles(root, from, to) {
   return git(['diff', '--name-only', '--no-renames', '-z', from, to], { cwd: root }).split('\0').filter(Boolean);
 }
 
-export function diff(root, from, to, paths = []) {
-  return git(['diff', '--no-renames', from, to, '--', ...paths.map((p) => `:(literal)${p}`)], { cwd: root });
+export function diff(root, from, to, { exclude = [] } = {}) {
+  return git(['diff', '--no-renames', from, to, '--', '.', ...exclude.map((p) => `:(exclude,literal)${p}`)], { cwd: root });
 }
 
 /** Glob → RegExp: `**` any depth, `*` within one path segment, `?` one character; paths use `/`. */

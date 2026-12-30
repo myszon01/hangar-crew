@@ -47,6 +47,10 @@ single JSON object (RFC 8259). Fences are CommonMark fences: three or more backt
 most three spaces, closed by a fence of the same character that is at least as long. A block inside another,
 longer fence is part of that block's content (an example), not a plan.
 
+Every key in a JSON object MUST be unique, here and in the verdict and response blocks ([§4.5](#45-review),
+[§4.6](#46-response)). Readers MUST refuse a block with a key written twice: common parsers keep the last
+value, so a person reading the Markdown could approve a value the runner never uses.
+
 Everything outside the block is free-form Markdown for people: context, evidence, risks, rollback, open
 questions. Readers MUST NOT take any meaning from it, and writers MUST NOT repeat task data there.
 
@@ -160,12 +164,18 @@ The runner records a `start` event with a **snapshot** ([§7.3](#73-snapshots)) 
 The tester writes tests for every acceptance item, changing only `testFiles`. The runner runs `test.command`
 and records a `red` event. **Red is proven** when all of these hold:
 
-1. the exit code is a number other than 0, and the command ran: not 126 or 127 on POSIX, not 9009 on Windows,
-   and on Windows the first 4 KiB of output do not contain cmd.exe's "is not recognized as an internal or
-   external command" (cmd.exe often reports a missing command as exit code 1). A timeout is not red;
+1. the exit code is a number other than 0, and the command ran ([§4.4](#44-running-a-command)). A timeout is
+   not red;
 2. at least one file matching `testFiles` changed since the reference tree (the base; in rework, the last
    green tree);
 3. no other file changed since the reference tree.
+
+In `rework`, red is also proven when the command ran and conditions 2 and 3 hold, whatever the exit code: the
+reviewer may ask for a test of behaviour that already works, and that test passes at once. The event then has
+`rework: true`, and the reviewer sees the test change in the next diff.
+
+Files written by the plan's own test and check runs ([§4.4](#44-running-a-command)) are left out of every
+"changed" condition in this section, [§4.3](#43-green) and [§4.5](#45-review).
 
 Otherwise the attempt counts. After `maxAttempts` unproven attempts the runner escalates the task
 (`red-unproven`, or `out-of-scope` if files outside `testFiles` changed).
@@ -192,7 +202,19 @@ The runner passes the command string to the platform shell **once, as one argume
 quotes or joins it again: `/bin/sh -c '<command>'` on POSIX and `cmd.exe /d /s /c "<command>"` on Windows
 (what Node.js does with `shell: true`). It runs it from `cwd` with no input, kills the whole process tree when
 `timeoutSeconds` runs out (on POSIX also any process the command leaves behind), saves the combined output
-to a log file under `.hangar/runs/<plan-id>/`, and records the exact command string in the event.
+to a log file under `.hangar/runs/<plan-id>/`, and records the exact command string in the event. The run
+ends at most a short grace period (2 s in `hangar.mjs`) after the command exits or is killed, even when a
+process that left its process group still holds the output open; the runner then stops reading it.
+
+A command **did not run** when the program its plain first word names is not installed (checked before the run
+with `command -v` on POSIX and `where` on Windows; cmd.exe's own commands count as installed), or its exit code
+is 126 or 127 on POSIX, or 9009 on Windows. A command whose first word is not plain (a path, quotes, a variable
+or an assignment) is judged by its exit code alone. Output text is never used for this: it depends on the
+system's language, and a test may print anything.
+
+The runner takes a snapshot before and after every run. Files that differ are what the run **wrote**
+(reports, coverage, caches): the event lists them in `wrote`, the runner tells the person to add them to
+`.gitignore`, and they are left out of the scope conditions and of the reviewer's diff from then on.
 
 ### 4.5 Review
 
@@ -228,8 +250,9 @@ A **finding** has `severity` (`blocker`, `major`, `minor` or `nit`), `issue` and
 `file`, `line`, `acceptance` and `fix` (optional). `minor` and `nit` never block. The runner gives each finding
 an `id`, `<task>.R<round>.F<n>` (e.g. `T1.R2.F1`), when it records the review.
 
-The runner records the review only if the working tree is still the green tree: a change after green needs a
-new green run first. The review event carries that `tree`. Then:
+The runner records the review only if no file changed since the green tree (apart from files the runs wrote):
+a change after green needs a new green run first. The review event carries the green `tree`. Runners keep the
+roles' replies out of the checkout: they pass them on standard input or save them under `.hangar/`. Then:
 
 - `approve` → `done`.
 - `changes` with rounds left → `rework`: findings about the tests go to the tester first (red is proven again
@@ -238,7 +261,8 @@ new green run first. The review event carries that `tree`. Then:
 
 ### 4.6 Response
 
-The owner ends its rework reply with one block whose info string is `json hangar-response`:
+The owner ends its rework reply with one block whose info string is `json hangar-response`. It answers every
+open `blocker` and `major` finding except those a person overrode ([§9](#9-interventions)):
 
 ```json hangar-response
 {
@@ -304,14 +328,32 @@ MUST refuse to run a plan whose digest does not match, and every run-log event r
 under.
 
 Approval belongs to a person. Agent Hangar records it from its own interface; outside Hangar the person runs
-`hangar.mjs approve <plan> --by <name>` in a terminal (it refuses to run without an interactive terminal). A
-plan with an `open` decision MUST NOT be approved. An approval is permission to build the approved scope,
+`hangar.mjs approve <plan> --by <name>` in a terminal. Before asking, it shows every command the runner will
+execute (each task's `test` and each check) and the files each role may change, because approving authorizes
+exactly those. A plan with an `open` decision MUST NOT be approved.
+
+`hangar.mjs` refuses `approve` and `intervene` without an interactive terminal. That is a guard against
+accidents, not a security boundary: a process that runs commands as the person can fake a terminal, compute a
+digest or append to the run log itself. Real enforcement needs a runner the agent cannot drive, such as Agent
+Hangar. On Windows, Git Bash's terminal (mintty) reports no terminal to Node.js; people there run `approve`
+through `winpty`, or from PowerShell or cmd.exe. An approval is permission to build the approved scope,
 nothing more: not to commit, push, merge, publish or change security settings.
 
 ## 7. The run log
 
 `.hangar/runs/<plan-id>.jsonl` holds one JSON object per line (JSON Lines), appended by the runner and never
 edited. Readers MUST refuse a log whose `seq` or `prev` chain is broken.
+
+- **One writer at a time.** A runner appends only while it holds `<plan-id>.jsonl.lock`, created exclusively
+  (it waits, and removes a lock older than 30 s, which only a killed runner leaves).
+- **Unfinished lines.** A last line without a line end is a write that did not finish. Readers ignore it, and
+  the next append truncates it first.
+- **Line ends.** Readers accept `\n` and `\r\n`; `prev` hashes the line without its line end. Repositories
+  that commit run logs mark them `*.jsonl -text` in `.gitattributes`.
+- **The head.** After each append the runner writes `<plan-id>.head.json`, `{"seq": <n>, "hash":
+  "sha256:<hex>"}` for the last line. Readers MUST refuse a log whose last line does not match the head, or
+  matches the line before it only (a runner stopped between the two writes). This finds a removed or edited
+  last line, which the chain alone cannot.
 
 ### 7.1 Common fields
 
@@ -327,27 +369,34 @@ edited. Readers MUST refuse a log whose `seq` or `prev` chain is broken.
 | `revision`, `digest` | The plan revision and approval digest the event was recorded under. |
 | `prev` | `sha256:<hex>` of the previous line's exact text; `null` on the first line. |
 
-The chain makes edits to earlier lines evident. It is not a security boundary: anything that can write the
-file can write a consistent one. Hooks and Agent Hangar watch this one file to follow a build.
+The chain and the head make edits evident. They are not a security boundary: anything that can write the
+files can write consistent ones. Hooks and Agent Hangar watch this one file to follow a build.
 
 ### 7.2 Event types
 
 | type | fields | meaning |
 |------|--------|---------|
 | `start` | `tree`, `assignees`?, `worktree`? | The task started. `tree` is the base (`null` for plan tasks). `assignees` maps `tester`/`owner`/`reviewer` to `{ agent, model? }`; `worktree` is `{ path, branch?, base }` when the runner gave the task its own worktree. |
-| `red`, `green` | `attempt`, `tree`, `command`, `cwd`, `exitCode`, `timedOut`, `durationMs`, `log`, `changed`, `outOfScope`, `proven`, `summary`? | One test run. `tree` is the snapshot just before the run. `red` adds `testFilesChanged`; `green` adds `testsChanged` and, after a review, `response`. `exitCode` is `null` on a timeout or when the command could not start. |
+| `red`, `green` | `attempt`, `tree`, `command`, `cwd`, `exitCode`, `timedOut`, `durationMs`, `log`, `wrote`, `changed`, `outOfScope`, `proven`, `summary`?, `notFound`?, `error`? | One test run. `tree` is the snapshot just before the run; `wrote` the files the run itself wrote. `red` adds `testFilesChanged` and, when proven in rework by a test change alone, `rework: true`; `green` adds `testsChanged` and, after a review, `response`. `exitCode` is `null` on a timeout or when the command did not run (`notFound: true` when its program is not installed). |
 | `review` | `round`, `tree`, `verdict` | The verdict, with finding ids. |
 | `escalate` | `reason`, `summary`, `question`? | The task needs a person. `reason` is one of `rounds-exhausted`, `red-unproven`, `green-unproven`, `out-of-scope`, `tests-changed`, `role-stopped`, `check-failed`, `child-unapproved`. `question` is what the person is asked to decide. |
 | `intervene` | `intervention` | A person's decision on an escalated task ([§9](#9-interventions)). |
 | `child` | `plan`, `childDigest`, `run` | A plan task settled from its child plan. |
-| `check` | `name`, `tree`, `command`, `cwd`, `exitCode`, `timedOut`, `durationMs`, `log`, `proven`, `reason`? | A plan-level check. |
+| `check` | `name`, `tree`, `command`, `cwd`, `exitCode`, `timedOut`, `durationMs`, `log`, `wrote`, `proven`, `reason`? | A plan-level check. |
 
 ### 7.3 Snapshots
 
 A **snapshot** is the git tree id of the whole working tree: tracked and untracked files, with `.gitignore`
-respected and `.hangar/` and the plan file left out (so the runner's own writes never change it). It is
-computed through a temporary index and changes nothing in the repository. Two snapshots are equal exactly when
-the code is the same. `changed` lists are `git diff --name-only` between two snapshots, as UTF-8 paths.
+respected and `.hangar/` and the plan file left out (so the runner's own writes never change it). It is built
+from the bytes on disk, never from the repository's index or filters: list the files with `git ls-files -c -o
+--exclude-standard`, hash each with `git hash-object --no-filters`, and write the tree from a new, empty
+temporary index. Flags such as skip-worktree and assume-unchanged, clean filters and fsmonitor therefore cannot
+hide a change, and nothing in the repository changes. Two snapshots are equal exactly when the code is the
+same. `changed` lists are `git diff --name-only` between two snapshots, as UTF-8 paths.
+
+Ignored files are invisible: a change under an ignored path (`node_modules/`, `.env`, a build folder) is never
+seen, checked or reviewed, and a test file there can never prove red. `hangar.mjs check` warns about `files`
+and `testFiles` that `.gitignore` hides.
 
 Hangar Crew's `/build` runs tasks in the user's checkout, one at a time. Agent Hangar MAY give each task its
 own git worktree and branch; it then records it in `start.worktree`, and snapshots are taken in that worktree.
@@ -419,7 +468,7 @@ outside Hangar the person runs `hangar.mjs intervene` in a terminal. The runner 
 | `at`, `by` | timestamp, string | yes | When, and who (a person). |
 | `action` | enum | yes | See below. |
 | `note` | string | no | Guidance; given to every role that works on the task afterwards. |
-| `overrides` | finding id[] | no | Findings the person sets aside (with `accept-owner` or `guidance`). |
+| `overrides` | finding id[] | no | Findings the person sets aside. They MUST be findings of this task's reviews; the owner's next response need not answer them. |
 | `grantRounds` | integer 0–3 | no | Extra review rounds for this task. |
 | `reassign` | object | `reassign` | `{ "<tester\|owner\|reviewer>": { "agent": "…", "model": "…" } }`. |
 | `splitInto` | task id[] | `split` | Tasks of a newer revision whose `splitFrom` is this task. |
@@ -522,4 +571,7 @@ Rollback: revert the branch; nothing is migrated.
 
 ## Changelog
 
-- **1.0** (2026-12-30): first version.
+- **1.0** (2026-12-30, unreleased): first version. Before release, after review: snapshots are built from the
+  bytes on disk; files the runs write are left out of the scope checks; a test change alone proves red in
+  rework; the run log has a lock, a head file and tolerates an unfinished last line and CRLF; duplicate JSON
+  keys are refused; overrides are checked and need no answer; a missing program is found before the run.

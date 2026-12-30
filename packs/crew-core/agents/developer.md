@@ -30,7 +30,8 @@ make those tests pass with the smallest change that does what the task asks.
 1. What you changed, file by file, in a sentence each.
 2. The test command you ran and its exit code.
 3. Anything you are unsure of, or that the reviewer should look at closely.
-4. After a review, last in your reply, exactly one block answering every blocker and major finding:
+4. After a review, last in your reply, exactly one block answering every blocker and major finding (except
+   those the brief marks as overridden by a person):
 
 ```json hangar-response
 { "responses": [{ "finding": "T1.R1.F1", "action": "fixed", "note": "What you changed." },

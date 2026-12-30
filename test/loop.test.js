@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { after, test } from 'node:test';
+import { approvalSummary } from '../packs/crew-core/skills/hangar-plan/scripts/hangar.mjs';
+import { planDigest, taskDigest } from '../packs/crew-core/skills/hangar-plan/scripts/plan.mjs';
+import { appendEvent, checkOverrides } from '../packs/crew-core/skills/hangar-plan/scripts/runlog.mjs';
 import { GREET_TEST, approved, cleanup, demoPlan, hangar, planMarkdown, repo } from './helpers.js';
 
 after(cleanup);
@@ -227,3 +230,74 @@ test('an edited run log is refused', () => {
 });
 
 import { writeFileSync as write } from 'node:fs';
+
+test('files the test run writes are reported and left out; replies saved under .hangar/ do not touch the tree', () => {
+  const plan = demoPlan();
+  plan.tasks[0].test.command = 'node -e "require(\'fs\').writeFileSync(\'report.txt\', String(Date.now()))" && node --test test/greet.test.mjs';
+  const { dir, write } = setup(plan);
+  toGreen(dir, write);
+  let r = hangar(dir, 'green', PLAN, 'T1');
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /the run wrote report\.txt: .*add them to \.gitignore/);
+  assert.doesNotMatch(hangar(dir, 'brief', PLAN, 'T1', '--role', 'reviewer').stdout, /\+\+\+ b\/report\.txt/);
+  // A reply saved in the checkout changes the tree; the refusal says where replies go.
+  write('v.md', CHANGES);
+  r = hangar(dir, 'review', PLAN, 'T1', 'v.md');
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /changed since green \(v\.md\).*under \.hangar\//);
+  rmSync(path.join(dir, 'v.md'));
+  write('.hangar/replies/T1-review-1.md', CHANGES);
+  assert.equal(hangar(dir, 'review', PLAN, 'T1', '.hangar/replies/T1-review-1.md').status, 1);
+  write('.hangar/replies/T1-response-1.md', '```json hangar-response\n{"responses":[{"finding":"T1.R1.F1","action":"fixed","note":"done"}]}\n```\n');
+  r = hangar(dir, 'green', PLAN, 'T1', '--response', '.hangar/replies/T1-response-1.md');
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(hangar(dir, 'review', PLAN, 'T1', '-', { input: APPROVE }).status, 0);
+  assert.equal(taskState(dir, 'T1').status, 'done');
+});
+
+test('in rework, a new test for behaviour that already works is accepted as red', () => {
+  const { dir, write } = setup();
+  toGreen(dir, write);
+  assert.equal(hangar(dir, 'green', PLAN, 'T1').status, 0);
+  const missing = verdict({ verdict: 'changes', summary: 'No test for a second name.', findings: [{ severity: 'major', issue: 'Only Ada is tested', evidence: 'test/greet.test.mjs:4' }] });
+  assert.equal(hangar(dir, 'review', PLAN, 'T1', '-', { input: missing }).status, 1);
+  // Nothing changed yet: still not red.
+  assert.equal(hangar(dir, 'red', PLAN, 'T1').status, 1);
+  write('test/greet.test.mjs', `${GREET_TEST}test('T1.A1 greets Grace', () => assert.equal(greet('Grace'), 'Hello, Grace!'));\n`);
+  let r = hangar(dir, 'red', PLAN, 'T1');
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /accepted for rework: only the tests changed/);
+  // The tester may still change only testFiles.
+  r = hangar(dir, 'green', PLAN, 'T1', '--response', '-', { input: '```json hangar-response\n{"responses":[{"finding":"T1.R1.F1","action":"fixed","note":"Grace is tested"}]}\n```\n' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(hangar(dir, 'review', PLAN, 'T1', '-', { input: APPROVE }).status, 0);
+});
+
+test('a finding a person overrode needs no answer from the owner', () => {
+  const { dir, write } = setup(demoPlan({ limits: { maxReviewRounds: 1 } }));
+  toGreen(dir, write);
+  assert.equal(hangar(dir, 'green', PLAN, 'T1').status, 0);
+  assert.equal(hangar(dir, 'review', PLAN, 'T1', '-', { input: CHANGES }).status, 3);
+  // What `hangar.mjs intervene` records once the person confirms at the terminal (test setup).
+  const iv = { id: 'T1.I1', at: '2026-12-30T10:00:00Z', by: 'founder', action: 'guidance', note: 'Keep the period.', grantRounds: 1, overrides: ['T1.R1.F1'] };
+  const plan = approved(demoPlan({ limits: { maxReviewRounds: 1 } }));
+  appendEvent(path.join(dir, '.hangar/runs/greeting.jsonl'), { type: 'intervene', by: 'founder', intervention: iv, task: 'T1',
+    taskDigest: taskDigest(plan.tasks[0]), revision: 1, digest: plan.approval.digest });
+  assert.deepEqual(taskState(dir, 'T1').openFindings, []);
+  assert.match(hangar(dir, 'brief', PLAN, 'T1', '--role', 'owner').stdout, /T1\.R1\.F1 .*overridden by founder/);
+  const r = hangar(dir, 'green', PLAN, 'T1');
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(checkOverrides(events(dir), 'T1', ['T1.R1.F1']), []);
+  assert.match(checkOverrides(events(dir), 'T1', ['T1.R9.F1']).join(), /T1\.R9\.F1 is not a finding of T1's reviews \(T1\.R1\.F1\)/);
+});
+
+test('the approval prompt lists every command the runner will execute; next says nothing runs on a draft', () => {
+  const plan = demoPlan();
+  const text = approvalSummary(plan, planDigest(plan));
+  for (const c of [plan.tasks[0].test.command, plan.tasks[1].test.command, plan.checks[0].command]) assert.ok(text.includes(c), c);
+  const r = repo();
+  r.write(PLAN, planMarkdown(plan));
+  const out = hangar(r.dir, 'next', PLAN);
+  assert.equal(out.stdout, '');
+  assert.match(out.stderr, /no task runs until a person approves it/);
+});

@@ -1,7 +1,9 @@
 // The run log: .hangar/runs/<plan-id>.jsonl, one event per line, append-only, written only by hangar.mjs (or
 // by Agent Hangar following the same spec). The state of every task is computed from it. No dependencies.
 
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import {
+  appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, truncateSync, writeFileSync,
+} from 'node:fs';
 import path from 'node:path';
 import { isObj, limits, sha256, taskDigest } from './plan.mjs';
 
@@ -16,11 +18,31 @@ export const BLOCKING = ['blocker', 'major'];
 export const runDir = (root) => path.join(root, '.hangar', 'runs');
 export const runLogPath = (root, planId) => path.join(runDir(root), `${planId}.jsonl`);
 
+export const headPath = (log) => log.replace(/\.jsonl$/, '.head.json');
+
+/** The log's complete lines, without line ends, and the length in bytes of the part they make up. */
+function readLines(file) {
+  const text = readFileSync(file, 'utf8');
+  const cut = text.lastIndexOf('\n') + 1; // an unterminated last line is a write that did not finish
+  const lines = text.slice(0, cut).split('\n').slice(0, -1).map((l) => l.replace(/\r$/, '')).filter(Boolean);
+  return { lines, complete: Buffer.byteLength(text.slice(0, cut)), partial: cut < text.length };
+}
+
+/**
+ * Read and verify the log. Every line carries its sequence number and the hash of the line before it, and the
+ * head file (<plan-id>.head.json) the number and hash of the last line, so an edited, reordered or removed line
+ * is found. The result has `partial: true` when an unfinished last line was left out.
+ */
 export function readEvents(file) {
-  if (!existsSync(file)) return [];
-  const lines = readFileSync(file, 'utf8').split('\n').filter(Boolean);
+  const head = existsSync(headPath(file)) ? JSON.parse(readFileSync(headPath(file), 'utf8')) : null;
+  if (!existsSync(file)) {
+    if (head?.seq > 0) throw new Error(`${file}: the log is missing; ${headPath(file)} says it had ${head.seq} event(s)`);
+    return [];
+  }
+  const { lines, partial } = readLines(file);
   let prev = null;
-  return lines.map((line, i) => {
+  const hashes = [];
+  const events = lines.map((line, i) => {
     let e;
     try {
       e = JSON.parse(line);
@@ -29,24 +51,70 @@ export function readEvents(file) {
     }
     if (e.seq !== i + 1 || e.prev !== prev) throw new Error(`${file}:${i + 1}: the log was edited (sequence or hash chain broken)`);
     prev = sha256(line);
+    hashes.push(prev);
     return e;
   });
+  const n = events.length;
+  // The head may lag by one line: a run stopped between writing the line and the head.
+  const headOk = head ? (head.seq === n && head.hash === hashes[n - 1]) || (head.seq === n - 1 && head.hash === hashes[n - 2])
+    : n <= 1;
+  if (!headOk) {
+    throw new Error(head && head.seq > n
+      ? `${file}: the log ends at #${n} but ${headPath(file)} says #${head.seq}: events were removed`
+      : `${file}: the last event does not match ${headPath(file)}: the log or its head was edited`);
+  }
+  events.partial = partial;
+  return events;
 }
 
-/** Append one event; sets v, seq, at and prev. */
-export function appendEvent(file, event) {
-  const events = readEvents(file);
-  const lines = existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean) : [];
-  const full = {
-    v: 1,
-    seq: events.length + 1,
-    at: new Date().toISOString().replace(/\.\d+Z$/, 'Z'),
-    ...event,
-    prev: lines.length ? sha256(lines.at(-1)) : null,
-  };
+const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/** Run fn while holding <log>.lock, so two runners never append at once. */
+function withLock(file, fn) {
   mkdirSync(path.dirname(file), { recursive: true });
-  appendFileSync(file, `${JSON.stringify(full)}\n`);
-  return full;
+  const lock = `${file}.lock`;
+  for (let waited = 0; ; waited += 25) {
+    try {
+      closeSync(openSync(lock, 'wx'));
+      break;
+    } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+      // A lock left by a runner that was killed: nothing holds a lock for more than a moment.
+      try { if (Date.now() - statSync(lock).mtimeMs > 30000) rmSync(lock, { force: true }); } catch { /* gone */ }
+      if (waited > 15000) throw new Error(`${lock}: another hangar.mjs is writing the log; try again (remove the file if no runner is active)`);
+      sleep(25);
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    rmSync(lock, { force: true });
+  }
+}
+
+/** Append one event; sets v, seq, at and prev, and moves the head. */
+export function appendEvent(file, event) {
+  return withLock(file, () => {
+    if (existsSync(file)) {
+      const { complete, partial } = readLines(file);
+      if (partial) truncateSync(file, complete); // drop the line a stopped run left unfinished
+    }
+    const events = readEvents(file);
+    const last = events.length ? readLines(file).lines.at(-1) : null;
+    const full = {
+      v: 1,
+      seq: events.length + 1,
+      at: new Date().toISOString().replace(/\.\d+Z$/, 'Z'),
+      ...event,
+      prev: last === null ? null : sha256(last),
+    };
+    const line = JSON.stringify(full);
+    appendFileSync(file, `${line}\n`);
+    const tmp = `${headPath(file)}.tmp`;
+    writeFileSync(tmp, `${JSON.stringify({ seq: full.seq, hash: sha256(line) })}\n`);
+    renameSync(tmp, headPath(file));
+    return full;
+  });
 }
 
 // ---------------------------------------------------------------- verdicts and responses
@@ -95,6 +163,13 @@ export function checkResponse(r, openFindings) {
   const missing = openFindings.filter((f) => !answered.has(f));
   if (missing.length) errors.push(`response: no answer for ${missing.join(', ')}`);
   return errors;
+}
+
+/** An intervention may override only findings that a review of the same task raised. */
+export function checkOverrides(events, taskId, overrides) {
+  const known = events.filter((e) => e.task === taskId && e.type === 'review').flatMap((e) => e.verdict?.findings?.map((f) => f.id) ?? []);
+  const bad = overrides.filter((f) => !known.includes(f));
+  return bad.length ? [`overrides: ${bad.join(', ')} ${bad.length > 1 ? 'are not findings' : 'is not a finding'} of ${taskId}'s reviews (${known.join(', ') || 'none yet'})`] : [];
 }
 
 // ---------------------------------------------------------------- state
@@ -190,6 +265,9 @@ export function reduce(plan, events) {
         s.grantedRounds += grantRounds;
         s.escalation = null;
         s.attempts = { red: 0, green: 0 };
+        // A finding the person overrode needs no answer from the owner.
+        const overrides = e.intervention.overrides ?? [];
+        s.openFindings = s.openFindings.filter((f) => !overrides.includes(f));
         // Back to work: rework once there is something to rework, else to the first step again.
         const resume = s.redTree || ((defs.get(s.id).kind ?? 'code') !== 'code' && s.greenTree) ? 'rework' : 'started';
         if (action === 'accept-owner') s.status = 'done';

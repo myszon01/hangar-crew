@@ -9,7 +9,8 @@ You are the **runner**. The `hangar-plan` skill has the format (`references/plan
 that does every step: below, `H` stands for `node <hangar-plan skill dir>/scripts/hangar.mjs` and `P` for the
 plan file. `H` records each step in `.hangar/runs/<plan-id>.jsonl` and decides red, green and escalation from
 exit codes and file changes. Never write the run log or the plan file yourself, and never treat a role's
-report as proof.
+report as proof. Save the roles' replies only under `.hangar/replies/` (or pass them on stdin with `-`): a file
+anywhere else in the checkout is a change, and `H` refuses a review after the tree changed.
 
 ## Before you start
 
@@ -33,11 +34,13 @@ working on it).
   1. **Red.** Delegate to the `tester`. Then `H red P <task>`. On 1, give the tester the message and the
      brief again.
   2. **Green.** Delegate to the owner. Then `H green P <task>`. On 1, give the owner the message and the new
-     brief (it shows the failing run). After a review asked for changes, save the owner's reply to a file and
-     pass it with `--response <file>`; `H` refuses a green run until every blocking finding is answered.
-  3. **Review.** Delegate to the `reviewer`. Save its whole reply to a file and run `H review P <task> <file>`.
-     On 2 with a verdict error, ask the reviewer once to fix its block. On 1 (changes): if a finding is about
-     the tests, delegate to the tester first and run `H red P <task>` again; then go back to step 2.
+     brief (it shows the failing run). After a review asked for changes, save the owner's reply to
+     `.hangar/replies/<task>-response-<round>.md` and pass it with `--response <that file>`; `H` refuses a
+     green run until every blocking finding is answered.
+  3. **Review.** Delegate to the `reviewer`. Save its whole reply to
+     `.hangar/replies/<task>-review-<round>.md` and run `H review P <task> <that file>`. On 2 with a verdict error, ask the reviewer once to fix its block. On 1 (changes): if a finding is about
+     the tests, delegate to the tester first and run `H red P <task>` again (in rework a test change alone
+     is accepted, even if the new test passes at once); then go back to step 2.
 - **`kind: "change"`**: no red. Delegate to the owner, `H green P <task>`, then review as above.
 - **`kind: "plan"`**: run `H child P <task>`. If the child plan is approved but not done, build it first with
   these same steps, then run `H child P <task>` again.
@@ -54,3 +57,6 @@ Show `H status P` and a short report: each task with its result, the review roun
 escalated task its reason and the question for the person. A person answers in Agent Hangar or with
 `hangar.mjs intervene` in their own terminal; you never record a decision for them. Do not commit, push,
 open pull requests or publish unless the person explicitly asks.
+
+If `H` says a run wrote files (reports, coverage), tell the person to add them to `.gitignore`; `H` already
+leaves them out of the scope checks.
