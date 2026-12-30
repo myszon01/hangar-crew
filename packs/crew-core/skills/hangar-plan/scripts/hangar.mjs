@@ -181,12 +181,27 @@ function prepareReport(ctx, task, phase) {
     if (!isIgnored(ctx.root, `${r.path}/hangar-probe.xml`)) return { error: `test.report.path ${r.path} is not ignored by git: the report would count as a change. Add it to .gitignore, or use {report} in the command` };
     const dir = path.join(ctx.root, r.path);
     if (existsSync(dir)) {
+      // Check the folder again right before reading and deleting, and each file right before it goes: a
+      // process left over from an earlier run could swap either for a link in between.
+      const same = (a, b) => a.dev === b.dev && a.ino === b.ino;
+      const plainDir = () => { const st = lstatSync(dir); return st.isDirectory() && !st.isSymbolicLink() ? st : null; };
+      const before = plainDir();
+      if (!before) return { error: `test.report.path ${r.path} changed into something other than a folder` };
       const entries = readdirSync(dir, { withFileTypes: true });
+      const after = plainDir();
+      if (!after || !same(before, after)) return { error: `test.report.path ${r.path} was replaced while the runner read it; nothing was deleted` };
       const other = entries.filter((e) => !RUNNER_LEFTOVERS(e.name, e.isDirectory()) || e.isSymbolicLink());
       if (other.length) {
         return { error: `test.report.path ${r.path} holds ${other.slice(0, 3).map((e) => e.name).join(', ')}${other.length > 3 ? ', …' : ''}, which are not test reports; the runner only ever deletes *.xml in that folder, so name your test runner's own report folder (such as target/surefire-reports or build/test-results/test)` };
       }
-      for (const e of entries) if (e.isFile() && e.name.endsWith('.xml')) unlinkSync(path.join(dir, e.name));
+      for (const e of entries) {
+        if (!e.isFile() || !e.name.endsWith('.xml')) continue;
+        const now = plainDir();
+        if (!now || !same(before, now)) return { error: `test.report.path ${r.path} was replaced while the runner emptied it; it stopped deleting` };
+        const file = path.join(dir, e.name);
+        let st; try { st = lstatSync(file); } catch { continue; }
+        if (st.isFile()) unlinkSync(file);
+      }
     } else {
       mkdirSync(dir, { recursive: true });
     }
@@ -243,6 +258,14 @@ function greenReportProblem(ctx, task, report) {
   // With no file or class in the report, only red's own failing tests show this run tested the task.
   if (!report.located && expected.length && missing.length === expected.length) {
     return `the report names no file or class, so tests are matched by name only, and none of the tests that failed at red passed: ${expected.slice(0, 5).join('; ')}`;
+  }
+  // Nothing failed at red by name (a compile-only red, or a whole file that could not load), and the report
+  // cannot say which file a test is in: only a test named for one of the task's acceptance criteria shows that
+  // the task's own tests ran, not other files'.
+  if (!report.located && !expected.length) {
+    const ids = (task.acceptance ?? []).map((a) => a.id);
+    const named = report.cases.filter((c) => c.status === 'passed' && !c.fileLevel && ids.some((id) => c.name.includes(id)));
+    if (!named.length) return `the report names no file or class, and no passing test is named for an acceptance criterion (${ids.join(', ')}), so nothing shows the task's own tests ran; name each test after its acceptance id`;
   }
   if (missing.length) return `test(s) that failed at red did not run and pass: ${missing.slice(0, 5).join('; ')}${missing.length > 5 ? ` and ${missing.length - 5} more` : ''}`;
   return undefined;
