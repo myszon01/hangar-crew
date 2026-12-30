@@ -79,7 +79,7 @@ Context, evidence and risks for the reviewer go here, in prose.
 | `decisions` | Decision[] | no | Choices and assumptions ([§2.2](#22-decision)). |
 | `checks` | Check[] | no | Commands run once every task is done or skipped, e.g. the whole test suite or a linter. Names MUST be unique. |
 | `limits` | Limits | no | [§2.3](#23-limits). |
-| `outputs` | path or glob[] | no | Files the test and check runs may create without that counting as a change (reports, caches), besides the defaults in [§4.4](#44-running-a-command). Since 1.1. A glob MUST NOT match a name that changes how tests or builds run (such as `Makefile`, `package.json`, `conftest.py`, `go.mod`, or any source file), and MUST NOT overlap any task's `files` or `testFiles`; so `**`, `*` and `**/*.json` are refused (since 1.2). |
+| `outputs` | glob[] | no | Folders the test and check runs may create files in without that counting as a change (reports, caches), besides the defaults in [§4.4](#44-running-a-command). Since 1.1. Since 1.2, each entry MUST start with a literal folder: a first path segment of letters, digits, `_`, `.` and `-` only, not `.` or `..`, followed by `/` (`out/**`, `reports/junit/*.xml`). Nothing at the root and no wildcard in the first segment, so `**`, `*.log` and `**/*.mk` are refused. The folder MUST NOT overlap any task's `files` or `testFiles` and MUST NOT exist before the plan's first step; both are compared ignoring case, as macOS and Windows file systems do. |
 | `approval` | Approval | only when `approved` | [§6](#6-approval). |
 | `history` | HistoryEntry[] | no | One entry per earlier revision ([§10](#10-replanning)). |
 | `tasks` | Task[] | yes | At least one, in the order a person should read them. Run order comes from `dependsOn`. |
@@ -220,8 +220,11 @@ The runner takes a snapshot before and after every run. Files that differ are wh
 event lists them in `wrote`, and the runner tells the person to add them to `.gitignore`. A task's **run
 output** is the files its own runs wrote since it last started that match an **output glob**, neither its
 `files` nor its `testFiles`, and did not exist before the plan's first step (since 1.2: a run that overwrites
-an existing file, such as a tracked `expected.log` fixture, changed it, whatever its name). The output globs are `coverage/**`, `**/*.lcov`, `junit/**/*.xml`, `**/*.log`
-and the plan's `outputs`. Files `.gitignore` hides are never seen at all, so ignoring real output works too.
+an existing file, such as a tracked `expected.log` fixture, changed it, whatever its name). The output globs
+are `coverage/**`, `junit/**` and the plan's `outputs`; a glob counts only while its folder did not exist before
+the plan's first step (ignoring case). Output therefore lives only in folders the runs create: a file a run
+writes anywhere else, such as a root `run.log` or a `local.mk` a Makefile includes, is a change to the tests.
+Files `.gitignore` hides are never seen at all, so ignoring real output works too.
 
 Only run output is left out of the scope conditions. Anything else a run writes changes what the tests do, so
 it counts as a change to the tests: a green run that writes it is `tests-changed` at once, and a red run that
@@ -606,10 +609,14 @@ Rollback: revert the branch; nothing is migrated.
 
 ## Changelog
 
-- **1.2** (2026-12-30): additive. New event types `abandon` and `release`; a plan is abandoned for good only by
-  an `abandon` event, and `release` without a person needs a done or abandoned run. `outputs` globs that are
-  too broad or overlap a write set are refused, and the approval prompt lists the output globs. Run output
-  counts only files that did not exist before the plan's first step.
+- **1.2** (2026-12-30): new event types `abandon` and `release`; a plan is abandoned for good only by an
+  `abandon` event, and `release` without a person needs a done or abandoned run. Output lives only in folders
+  of its own: each `outputs` entry starts with a literal folder that overlaps no write set and does not exist
+  before the plan's first step (ignoring case), and the default output globs are now `coverage/**` and
+  `junit/**` (the root-level `**/*.lcov` and `**/*.log` are gone). Run output counts only files that did not
+  exist before the plan's first step. The approval prompt lists the output globs. This tightens 1.1 without a
+  new format id because the format is still a draft and no release has shipped; plans whose `outputs` name
+  root files must move them into a folder.
 
 - **1.1** (2026-12-30): additive. Run events record `after`, the snapshot just after the run; the reviewer's
   run-output diff uses it. New plan field `outputs`: run output is now an allowlist (default output globs plus

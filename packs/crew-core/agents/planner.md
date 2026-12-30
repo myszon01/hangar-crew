@@ -26,9 +26,10 @@ The session that called you writes the plan file.
    - `acceptance`: observable behaviours, one per item, each checkable by a test.
    - `test.command`: the narrowest command that runs this task's tests (one file or one name pattern),
      non-interactive, using the project's own runner. It must fail before the change and pass after it.
-   - `outputs` (plan level): files the test runs write that are not ignored and not under `coverage/`,
-     `junit/`, `*.lcov` or `*.log`, such as a report file. Anything else a run writes counts as a test change.
-     Keep them narrow (a folder or exact file names): broad globs and globs over a task's files are refused.
+   - `outputs` (plan level): folders the test runs create for files that are not ignored and not under
+     `coverage/` or `junit/`, such as `out/**` or `reports/junit/*.xml`. Each entry starts with a folder name
+     (no wildcard, nothing at the root); the folder must not exist yet and must not hold any task's files.
+     Anything else a run writes counts as a test change. Prefer `.gitignore` for real build output.
    - `kind: "change"` only when no failing test can sensibly come first (docs, configuration); say why in the
      task's `description`. Use `kind: "plan"` with a child plan for a feature too big for one plan.
 4. **Add plan-level `checks`**: the full test suite and any linter or type checker the project already uses.

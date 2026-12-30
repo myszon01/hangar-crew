@@ -14,29 +14,35 @@ export const DEFAULT_MAX_ATTEMPTS = 3;
 export const PLAN_STATUS = ['draft', 'approved', 'abandoned'];
 export const FILLS = ['planner', 'tester', 'owner', 'reviewer'];
 
-/** Paths a test or check run may create without that counting as a change: common reports and logs. */
-export const DEFAULT_OUTPUTS = ['coverage/**', '**/*.lcov', 'junit/**/*.xml', '**/*.log'];
+/** Folders a test or check run may create files in without that counting as a change. */
+export const DEFAULT_OUTPUTS = ['coverage/**', 'junit/**'];
 
-// Names that change how tests or builds run. An output glob that matches one, at the root or in a folder,
-// would let a run plant it unseen.
-const SENSITIVE = ['GNUmakefile', 'Makefile', 'makefile', 'package.json', '.npmrc', 'conftest.py', 'pytest.ini',
-  'pyproject.toml', 'setup.cfg', 'tox.ini', 'go.mod', 'go.work', 'x_test.go', 'Cargo.toml', 'build.rs', 'pom.xml',
-  'build.gradle', 'build.gradle.kts', 'tsconfig.json', 'vitest.config.ts', 'vitest.workspace.ts', 'jest.config.js',
-  'ava.config.js', '.pnpmfile.cjs', '.yarnrc.yml', '.env', 'x.js', 'x.mjs', 'x.cjs', 'x.ts', 'x.py', 'x.go',
-  'x.java', 'x.rb', 'x.rs', 'x.tf', 'x.sh', 'x.json', 'x.yaml', 'x.yml', 'x.toml'];
+/** The folder an output glob lives in: its first path segment, which must be literal. */
+export const outputFolder = (glob) => glob.split('/')[0];
+
 const probe = (glob) => glob.replace(/\*\*|\*|\?/g, 'x');
+/** Glob match that ignores case, as macOS and Windows file systems do. */
+export const matchesNoCase = (file, globs) => matches(file.toLowerCase(), globs.map((g) => g.toLowerCase()));
 
-/** Errors for plan `outputs` globs that would hide a change: too broad, or overlapping a task's write set. */
+/**
+ * Errors for plan `outputs` that could hide a change. Output lives only in folders of its own: every entry starts
+ * with a literal folder (no wildcard in its first segment, nothing at the root), and that folder may not overlap
+ * any task's files or testFiles, ignoring case. That the folder does not exist yet is checked when the run starts.
+ */
 function checkOutputs(plan, errors) {
   if (!Array.isArray(plan.outputs) || !Array.isArray(plan.tasks)) return;
   const own = plan.tasks.flatMap((t) => [...(Array.isArray(t?.files) ? t.files : []), ...(Array.isArray(t?.testFiles) ? t.testFiles : [])]).filter(isStr);
   plan.outputs.forEach((g, j) => {
     if (!isStr(g)) return;
     const where = `outputs[${j}]: "${g}"`;
-    const hit = SENSITIVE.flatMap((n) => [n, `a/${n}`]).find((n) => matches(n, [g]));
-    if (hit) return errors.push(`${where} is too broad: it would match ${hit}, which can change how tests run. Name the report files or their folder`);
-    const overlap = own.find((f) => matches(probe(f), [g]) || matches(probe(g), [f]));
-    if (overlap) errors.push(`${where} overlaps a task's files or testFiles ("${overlap}"): a run could rewrite them unseen`);
+    const folder = outputFolder(g);
+    if (!g.includes('/') || !/^[A-Za-z0-9_.-]+$/.test(folder) || folder === '.' || folder === '..') {
+      return errors.push(`${where} must start with a literal folder of its own, such as "out/**" or "reports/junit/*.xml"; output is never at the root or under a wildcard`);
+    }
+    const inside = `${folder}/${probe(g.slice(folder.length + 1))}`;
+    const overlap = own.find((f) => outputFolder(f).toLowerCase() === folder.toLowerCase()
+      || matchesNoCase(inside, [f]) || matchesNoCase(probe(f), [g]));
+    if (overlap) errors.push(`${where} overlaps a task's files or testFiles ("${overlap}"): output needs a folder of its own`);
   });
 }
 

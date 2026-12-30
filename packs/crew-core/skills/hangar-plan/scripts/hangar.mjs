@@ -9,14 +9,15 @@ import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
 import { couldNotRun, runCommand } from './exec.mjs';
 import {
-  DEFAULT_OUTPUTS, checkPlanFile, extractBlock, isStr, limits, planDigest, readPack, taskDigest, writePlanFile,
+  DEFAULT_OUTPUTS, checkPlanFile, extractBlock, isStr, limits, matchesNoCase, outputFolder, planDigest, readPack, taskDigest,
+  writePlanFile,
 } from './plan.mjs';
 import {
   ACTIONS, BLOCKING, REASONS, appendEvent, checkOverrides, checkResponse, checkVerdict, numberFindings, readEvents,
   readyTasks, reduce, repairHead, runDir, runLogPath, runStatus,
 } from './runlog.mjs';
 import {
-  changedFiles, diff, inside, matches, outside, outsideLinks, pinTree, projectRoot, relToRoot, snapshot, treeFiles, unpinPlan,
+  changedFiles, diff, inside, matches, outside, listFiles, outsideLinks, pinTree, projectRoot, relToRoot, snapshot, treeFiles, unpinPlan,
 } from './worktree.mjs';
 
 const HELP = `hangar.mjs — check and run Hangar plans (hangar-plan/1)
@@ -126,7 +127,7 @@ async function runAndWatch(ctx, command, { cwd = '.', timeoutSeconds = 600, log 
   const after = ctx.snap();
   const wrote = changedFiles(ctx.root, tree, after);
   if (wrote.length) {
-    note(`the run wrote ${wrote.join(', ')}. Only the plan's "outputs" (and ${DEFAULT_OUTPUTS.join(', ')}) count as output; anything else is a change to the tests. Put real output in .gitignore or "outputs".`);
+    note(`the run wrote ${wrote.join(', ')}. Only new files in output folders (${DEFAULT_OUTPUTS.join(', ')} and the plan's "outputs") count as output; anything else is a change to the tests. Put real output in .gitignore or in an output folder.`);
   }
   return { tree, run: {
     command, cwd, exitCode: r.exitCode, timedOut: r.timedOut, durationMs: r.durationMs, log: relToRoot(ctx.root, log),
@@ -149,11 +150,20 @@ function startFiles(ctx) {
   return ctx.startFilesSet;
 }
 
+/** Output globs whose folder did not exist before the plan's first step (ignoring case): only those count. */
+function liveOutputs(ctx) {
+  if (!ctx.liveOutputs) {
+    const existing = new Set([...startFiles(ctx)].map((f) => outputFolder(f).toLowerCase()));
+    ctx.liveOutputs = outputGlobs(ctx.plan).filter((g) => !existing.has(outputFolder(g).toLowerCase()));
+  }
+  return ctx.liveOutputs;
+}
+
 /**
- * Output: a file the runs created (it did not exist before the plan's first step) that matches the output globs
- * and neither the task's files nor its testFiles.
+ * Output: a file the runs created in an output folder that did not exist before the plan's first step, matching
+ * an output glob and neither the task's files nor its testFiles.
  */
-const isOutput = (ctx, task, f) => matches(f, outputGlobs(ctx.plan)) && !matches(f, [...task.files, ...(task.testFiles ?? [])])
+const isOutput = (ctx, task, f) => matches(f, liveOutputs(ctx)) && !matchesNoCase(f, [...task.files, ...(task.testFiles ?? [])])
   && !startFiles(ctx).has(f);
 
 /**
@@ -191,6 +201,13 @@ const commands = {
       note(`warning: #${e.seq} repair by ${e.by} had no previous head, so removed events cannot be ruled out`);
     }
     const errors = [...ctx.state.problems];
+    if (runStatus(ctx.plan, ctx.state) === 'not-started') {
+      const present = new Set(listFiles(ctx.root).map((f) => outputFolder(f).toLowerCase()));
+      for (const g of ctx.plan.outputs ?? []) {
+        if (present.has(outputFolder(g).toLowerCase())) errors.push(`outputs: the folder ${outputFolder(g)}/ of "${g}" already exists; output needs a folder the runs create`);
+      }
+      for (const g of DEFAULT_OUTPUTS) if (present.has(outputFolder(g).toLowerCase())) note(`warning: ${outputFolder(g)}/ already exists, so runs that write there are not output`);
+    }
     for (const t of ctx.plan.tasks) {
       const s = ctx.state.tasks.get(t.id);
       const lastDigest = ctx.events.filter((e) => e.task === t.id).at(-1)?.taskDigest;
