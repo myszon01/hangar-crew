@@ -16,7 +16,7 @@ import {
   readyTasks, reduce, repairHead, runDir, runLogPath, runStatus,
 } from './runlog.mjs';
 import {
-  changedFiles, diff, inside, matches, outside, outsideLinks, pinTree, projectRoot, relToRoot, snapshot, treeFiles, unpinPlan,
+  changedFiles, diff, inside, matches, outside, outsideLinks, pinTree, projectRoot, relToRoot, snapshot, unpinPlan,
 } from './worktree.mjs';
 
 const HELP = `hangar.mjs — check and run Hangar plans (hangar-plan/1)
@@ -40,8 +40,8 @@ Running (the runner only; approved plans only; each call appends to .hangar/runs
   escalate <plan> <task> --reason <reason> --summary <text> [--question <text>]
   child <plan> <task>               settle a kind "plan" task from its child plan
   checks <plan>                     run the plan-level checks once every task is done or skipped
-  release <plan>                    drop the plan's pinned snapshots (refs/hangar/<plan-id>/), e.g. when it is
-                                    abandoned; diffs of its old steps stop working once git gc runs
+  release <plan>                    drop the plan's pinned snapshots (refs/hangar/<plan-id>/) once it is done or
+                                    abandoned (a person, at a terminal, for any other plan)
 
 People only (refused without an interactive terminal)
   approve <plan> --by <name>
@@ -93,6 +93,8 @@ function load(planFile, opts = {}) {
 }
 
 function forRun(ctx, taskId) {
+  const [cut] = ctx.state.removed;
+  if (cut) throw new Usage(`the run log lost events: repair #${cut.seq} by ${cut.by} replaced a head that recorded #${cut.headSeq}. Nothing runs until a person decides (replan, or start the run again)`);
   if (ctx.plan.status !== 'approved') throw new Usage(`the plan is "${ctx.plan.status}"; only an approved plan runs (a person approves it)`);
   const task = ctx.plan.tasks.find((t) => t.id === taskId);
   if (!task) throw new Usage(`no task "${taskId}" in ${ctx.planFile}`);
@@ -121,7 +123,7 @@ async function runAndWatch(ctx, command, { cwd = '.', timeoutSeconds = 600, log 
   const after = ctx.snap();
   const wrote = changedFiles(ctx.root, tree, after);
   if (wrote.length) {
-    note(`the run wrote ${wrote.join(', ')}: new output is left out of the scope checks; add it to .gitignore`);
+    note(`the run wrote ${wrote.join(', ')}. Only the plan's "outputs" (and ${DEFAULT_OUTPUTS.join(', ')}) count as output; anything else is a change to the tests. Put real output in .gitignore or "outputs".`);
   }
   return { tree, run: {
     command, cwd, exitCode: r.exitCode, timedOut: r.timedOut, durationMs: r.durationMs, log: relToRoot(ctx.root, log),
@@ -132,33 +134,29 @@ async function runAndWatch(ctx, command, { cwd = '.', timeoutSeconds = 600, log 
 const runTest = (ctx, task, phase) => runAndWatch(ctx, task.test.command,
   { cwd: task.test.cwd, timeoutSeconds: task.test.timeoutSeconds ?? 600, log: logFile(ctx, task, phase) });
 
+/** Paths a test or check run may write without that counting as a change: common reports and logs. */
+export const DEFAULT_OUTPUTS = ['coverage/**', '**/*.lcov', 'junit/**/*.xml', '**/*.log'];
+
+/** The output globs of a plan: the defaults plus the plan's own `outputs`. */
+const outputGlobs = (plan) => [...DEFAULT_OUTPUTS, ...(plan.outputs ?? [])];
+
+/** Output: a path that matches the output globs and neither the task's files nor its testFiles. */
+const isOutput = (plan, task, f) => matches(f, outputGlobs(plan)) && !matches(f, [...task.files, ...(task.testFiles ?? [])]);
+
 /**
- * Run output of a task: files its own runs (since it last started) wrote that did not exist before the plan's
- * first task started, and that are in neither its files nor its testFiles. Only these are left out of the
- * scope checks; a run that rewrites a test, a source file or anything that was already there is a change like
- * any other.
+ * Run output of a task: output files its own runs wrote since it last started. Only these are left out of the
+ * scope checks. Anything else a run writes (a GNUmakefile, a conftest.py, a test) has changed what the tests
+ * do, so it counts as a change to the tests. Ignored files are never seen at all.
  */
 function runOutput(ctx, task) {
   const starts = ctx.events.filter((e) => e.type === 'start' && e.task === task.id);
   const since = starts.at(-1)?.seq ?? Infinity;
   const wrote = ctx.events.filter((e) => e.task === task.id && e.seq > since).flatMap((e) => e.wrote ?? []);
-  if (!wrote.length) return [];
-  const first = ctx.events.find((e) => e.type === 'start' && e.tree)?.tree;
-  const existed = new Set(first ? treeFiles(ctx.root, first) : []);
-  const own = [...task.files, ...(task.testFiles ?? [])];
-  return [...new Set(wrote)].filter((f) => !existed.has(f) && !matches(f, own) && !matches(f, AUTOLOADED)).sort();
+  return [...new Set(wrote)].filter((f) => isOutput(ctx.plan, task, f)).sort();
 }
 
-/**
- * Files that test runners, interpreters or package managers load by themselves. A run that creates or changes
- * one has changed how the tests run, whatever the file is called in the plan, so it counts as a test change.
- */
-export const AUTOLOADED = [
-  '**/conftest.py', '**/pytest.ini', '**/tox.ini', '**/setup.cfg', '**/pyproject.toml', '**/sitecustomize.py',
-  '**/usercustomize.py', '**/*.pth', '**/package.json', '**/.npmrc', '**/.mocharc*', '**/jest.config.*',
-  '**/jest.setup.*', '**/vitest.config.*', '**/vitest.setup.*', '**/vite.config.*', '**/setupTests.*',
-  '**/babel.config.*', '**/.babelrc*', '**/tsconfig*.json', '**/.env*', '**/__snapshots__/**',
-];
+/** What a run wrote that is not output: a change to how the tests run. */
+const runChanged = (ctx, task, run) => run.wrote.filter((f) => !isOutput(ctx.plan, task, f));
 
 /** Changed files that count: all but the task's run output. */
 const changedByRoles = (ctx, task, from, to) => {
@@ -176,6 +174,9 @@ const commands = {
     ctx.warnings.forEach((w) => note(`warning: ${w}`));
     for (const link of outsideLinks(ctx.root)) note(`warning: ${link} is a link that leads outside the project: changes made through it are not seen`);
     if (ctx.events.partial) note('warning: the run log ends in an unfinished line (a stopped run); the next step drops it');
+    for (const e of ctx.events.filter((x) => x.type === 'repair' && !x.previousHead)) {
+      note(`warning: #${e.seq} repair by ${e.by} had no previous head, so removed events cannot be ruled out`);
+    }
     const errors = [...ctx.state.problems];
     for (const t of ctx.plan.tasks) {
       const s = ctx.state.tasks.get(t.id);
@@ -200,6 +201,7 @@ const commands = {
     if (opts.json) out(JSON.stringify(status, null, 2));
     else {
       out(`${ctx.plan.id} r${ctx.plan.revision} (${ctx.plan.status}), run: ${status.run}, ready: ${status.ready.join(' ') || '—'}`);
+      for (const p of ctx.state.problems) out(`  PROBLEM: ${p}`);
       for (const t of tasks) out(`  ${t.id.padEnd(4)} ${t.status.padEnd(10)} rounds ${t.rounds}/${t.roundsAllowed}  ${t.title}${t.escalation ? `  [${t.escalation.reason}]` : ''}`);
     }
     return 0;
@@ -209,6 +211,10 @@ const commands = {
     const ctx = load(file, opts);
     if (ctx.plan.status !== 'approved') {
       note(`the plan is "${ctx.plan.status}": no task runs until a person approves it`);
+      return 0;
+    }
+    if (ctx.state.removed.length) {
+      note('the run log lost events (see check); no task runs until a person decides');
       return 0;
     }
     const [id] = readyTasks(ctx.plan, ctx.state.tasks);
@@ -272,7 +278,7 @@ const commands = {
     const changed = changedByRoles(ctx, task, ref, tree);
     const outOfScope = outside(changed, task.testFiles);
     const testFilesChanged = inside(changed, task.testFiles).length > 0;
-    const runWroteTests = inside(run.wrote, [...task.testFiles, ...AUTOLOADED]);
+    const runWroteTests = runChanged(ctx, task, run);
     const exit = run.exitCode;
     const notRun = couldNotRun(run);
     const failed = Number.isInteger(exit) && exit !== 0 && !notRun;
@@ -282,7 +288,7 @@ const commands = {
     const reworkTests = s.status === 'rework' && Number.isInteger(exit) && !notRun && clean;
     const proven = (failed && clean) || reworkTests;
     const why = proven ? undefined
-      : runWroteTests.length ? `the test run itself rewrote ${runWroteTests.join(', ')}`
+      : runWroteTests.length ? `the test run itself wrote ${runWroteTests.join(', ')}, which is not output`
       : outOfScope.length ? `files outside testFiles changed: ${outOfScope.join(', ')}`
         : !testFilesChanged ? 'no file in testFiles changed: there are no new tests'
           : run.timedOut ? 'the command timed out' : notRun ? `${run.notFound ? run.error : `exit code ${exit}`}: the command could not run` : 'the command passed';
@@ -318,7 +324,7 @@ const commands = {
     const outOfScope = outside(changed, allowed);
     // Tests changed since red, by a role or by the run itself (code that rewrites its own tests).
     const testsChanged = kind === 'code'
-      ? [...new Set([...inside(changedByRoles(ctx, task, s.redTree, tree), task.testFiles), ...inside(run.wrote, [...task.testFiles, ...AUTOLOADED])])]
+      ? [...new Set([...inside(changedByRoles(ctx, task, s.redTree, tree), task.testFiles), ...runChanged(ctx, task, run)])]
       : [];
     const proven = run.exitCode === 0 && outOfScope.length === 0 && testsChanged.length === 0;
     const why = proven ? undefined
@@ -416,8 +422,14 @@ const commands = {
     return 0;
   },
 
-  release({ pos: [file], opts }) {
+  async release({ pos: [file], opts }) {
     const ctx = load(file, opts);
+    const run = runStatus(ctx.plan, ctx.state);
+    // Releasing a plan that may still run breaks its diffs once git gc runs: a person decides that.
+    if (ctx.plan.status !== 'abandoned' && run !== 'done') {
+      requireTerminal(`release on a plan that is ${ctx.plan.status} and ${run}`);
+      if (!(await confirm(`${ctx.plan.id} is ${run}; its diffs break once git gc runs. Type the plan id to release anyway: `, ctx.plan.id))) return 1;
+    }
     note(`${ctx.plan.id}: released ${unpinPlan(ctx.root, ctx.plan.id)} pinned snapshot(s)`);
     return 0;
   },

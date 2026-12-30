@@ -105,7 +105,9 @@ These gaps belong in agentic-bundle, not in workarounds here; they are tracked t
   the two together. If it is lost, the log is refused until a person runs `hangar.mjs repair-head` in a
   terminal, which rewrites it from the intact log and records a `repair` event.
 - **Pinned snapshots.** Snapshot trees are kept under `refs/hangar/<plan-id>/` until the plan's checks pass.
-  For a plan you abandon, run `hangar.mjs release <plan>`.
+  For a plan you abandon, mark it `abandoned` and run `hangar.mjs release <plan>`.
+- **Repairs are visible.** A `repair-head` that hides removed events blocks the run and shows up in `check`
+  and `status`; one made with no old head at all is only a warning, since nothing can be compared.
 - **Speed.** Every snapshot hashes every file that is not ignored, twice per run. That is fine for small and
   medium repositories but slow in very large ones. A cache would have to be one an agent cannot fool: reusing
   a stored hash only when size, inode, mtime and ctime all match, and ctime is safely older than the cache
@@ -114,8 +116,9 @@ These gaps belong in agentic-bundle, not in workarounds here; they are tracked t
   session that loads `.claude/agents` and enforces their tool lists itself. Per-task worktrees are not built.
 - **Rework red** accepts any change to the tests, including a weaker one. The reviewer catches that: its brief
   shows the test changes since its last review, next to the diff from the task's start.
-- **Run output.** Files a run creates that are new and outside the write set are left out of the scope
-  checks. The reviewer sees them with their content; add them to `.gitignore`.
+- **Run output.** Only files matching `coverage/**`, `**/*.lcov`, `junit/**/*.xml`, `**/*.log` or the plan's
+  `outputs` may be written by a run; anything else is a change to the tests. Ignored files are never seen,
+  so `.gitignore` your build output. The reviewer sees run output with its content.
 
 ## Develop
 

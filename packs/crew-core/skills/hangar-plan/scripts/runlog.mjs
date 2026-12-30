@@ -2,7 +2,7 @@
 // by Agent Hangar following the same spec). The state of every task is computed from it. No dependencies.
 
 import {
-  appendFileSync, closeSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, truncateSync, writeFileSync, writeSync,
+  appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, truncateSync, writeFileSync, writeSync,
 } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
@@ -102,14 +102,7 @@ function withLock(file, fn) {
       if (e.code !== 'EEXIST') throw e;
       const seen = readLock(lock);
       if (seen !== null && stale(lock, seen)) {
-        const moved = `${lock}.${randomUUID()}`;
-        try {
-          renameSync(lock, moved);
-          if (readLock(moved) !== seen) {
-            try { linkSync(moved, lock); } catch { /* a new lock is already there */ }
-          }
-          rmSync(moved, { force: true });
-        } catch { /* another waiter took it over first */ }
+        takeOver(lock, seen);
         continue;
       }
       if (waited > 15000) throw new Error(`${lock}: another hangar.mjs (${seen ?? '?'}) is writing the log; try again`);
@@ -121,6 +114,34 @@ function withLock(file, fn) {
   } finally {
     if (readLock(lock) === mine) rmSync(lock, { force: true });
   }
+}
+
+/**
+ * Remove a stale lock. It is renamed to a unique name first, which only one waiter can win. If the renamed file
+ * is not the lock that was judged stale (a runner took the lock in between), it is put back by creating the lock
+ * again exclusively with its content; a lock that cannot be put back is never deleted: that is an error.
+ */
+export function takeOver(lock, seen) {
+  const moved = `${lock}.${randomUUID()}`;
+  try {
+    renameSync(lock, moved);
+  } catch {
+    return false; // another waiter took it over first, or the holder released it
+  }
+  const got = readLock(moved);
+  if (got === seen) {
+    rmSync(moved, { force: true });
+    return true;
+  }
+  try {
+    const fd = openSync(lock, 'wx');
+    writeSync(fd, got ?? '');
+    closeSync(fd);
+    rmSync(moved, { force: true });
+  } catch {
+    throw new Error(`${lock}: two runners raced for the lock and the live one could not be put back (it is in ${moved}). Stop every runner of this plan, remove both files, and run the step again.`);
+  }
+  return false;
 }
 
 function stale(lock, seen) {
@@ -260,10 +281,20 @@ export function reduce(plan, events) {
   const tasks = new Map(plan.tasks.map((t) => [t.id, freshTask(t)]));
   const checks = new Map();
   const problems = [];
+  const removed = [];
   let lastTaskEventSeq = 0;
 
   for (const e of events) {
-    if (e.type === 'repair') continue;
+    if (e.type === 'repair') {
+      // A head that recorded this seq or a later one means the repair papered over removed events.
+      let old = null;
+      try { old = JSON.parse(e.previousHead ?? 'null'); } catch { /* unreadable: unknown */ }
+      if (old && Number.isInteger(old.seq) && old.seq >= e.seq) {
+        removed.push({ seq: e.seq, by: e.by, headSeq: old.seq });
+        problems.push(`#${e.seq} repair by ${e.by}: the old head recorded #${old.seq}, so event(s) #${e.seq}–#${old.seq} were removed before the repair; a person must decide how the run goes on`);
+      }
+      continue;
+    }
     if (e.type === 'check') {
       checks.set(e.name, { ...e, afterTasks: lastTaskEventSeq });
       continue;
@@ -352,7 +383,7 @@ export function reduce(plan, events) {
       s.status = 'escalated';
     }
   }
-  return { tasks, checks, problems, lastTaskSeq: lastTaskEventSeq };
+  return { tasks, checks, problems, removed, lastTaskSeq: lastTaskEventSeq };
 }
 
 /** Pending tasks whose dependencies are all done, in plan order. */
@@ -363,7 +394,8 @@ export function readyTasks(plan, tasks) {
 }
 
 /** not-started | in-progress | blocked | checks | done ("checks": every task finished, plan checks not yet passed). */
-export function runStatus(plan, { tasks, checks, lastTaskSeq }) {
+export function runStatus(plan, { tasks, checks, lastTaskSeq, removed = [] }) {
+  if (removed.length) return 'blocked';
   const all = [...tasks.values()];
   if (all.every((s) => s.status === 'pending')) return 'not-started';
   if (all.every((s) => ['done', 'skipped'].includes(s.status))) {

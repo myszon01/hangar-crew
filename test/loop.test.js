@@ -4,8 +4,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { approvalSummary } from '../packs/crew-core/skills/hangar-plan/scripts/hangar.mjs';
-import { planDigest, taskDigest } from '../packs/crew-core/skills/hangar-plan/scripts/plan.mjs';
-import { appendEvent, checkOverrides } from '../packs/crew-core/skills/hangar-plan/scripts/runlog.mjs';
+import { checkPlan, planDigest, taskDigest } from '../packs/crew-core/skills/hangar-plan/scripts/plan.mjs';
+import { appendEvent, checkOverrides, repairHead } from '../packs/crew-core/skills/hangar-plan/scripts/runlog.mjs';
 import { GREET_TEST, approved, cleanup, demoPlan, hangar, planMarkdown, repo } from './helpers.js';
 
 after(cleanup);
@@ -233,13 +233,13 @@ test('an edited run log is refused', () => {
 import { writeFileSync as write } from 'node:fs';
 
 test('files the test run writes are reported and left out; replies saved under .hangar/ do not touch the tree', () => {
-  const plan = demoPlan();
+  const plan = demoPlan({ outputs: ['report.txt'] });
   plan.tasks[0].test.command = 'node -e "require(\'fs\').writeFileSync(\'report.txt\', String(Date.now()))" && node --test test/greet.test.mjs';
   const { dir, write } = setup(plan);
   toGreen(dir, write);
   let r = hangar(dir, 'green', PLAN, 'T1');
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stderr, /the run wrote report\.txt: .*add it to \.gitignore/);
+  assert.match(r.stderr, /the run wrote report\.txt\. Only the plan's "outputs"/);
   const [main, output] = hangar(dir, 'brief', PLAN, 'T1', '--role', 'reviewer').stdout.split('## Files the test runs wrote');
   assert.doesNotMatch(main, /\+\+\+ b\/report\.txt/, 'not in the task diff');
   assert.match(output, /\+\+\+ b\/report\.txt/, 'but shown to the reviewer, with its content');
@@ -332,14 +332,15 @@ export const greet = (n) => \`Hello, \${n}!\`;
   assert.match(r.stderr, /the tests changed after red: test\/greet\.test\.mjs/);
 });
 
-test('a run that writes outside the write set over a file that already existed is out of scope', () => {
+test('a run that rewrites a file that is not output proves nothing', () => {
   const plan = demoPlan();
-  plan.tasks[0].test.command = 'node -e "require(\'fs\').writeFileSync(\'README.md\', \'rewritten\')" && node --test test/greet.test.mjs';
+  plan.tasks[0].test.command = 'node -e "require(\'fs\').writeFileSync(\'README.md\', String(Date.now()))" && node --test test/greet.test.mjs';
   const { dir, write } = setup(plan);
-  toGreen(dir, write);
-  const r = hangar(dir, 'green', PLAN, 'T1');
+  hangar(dir, 'start', PLAN, 'T1');
+  write('test/greet.test.mjs', GREET_TEST);
+  const r = hangar(dir, 'red', PLAN, 'T1');
   assert.equal(r.status, 1);
-  assert.match(r.stderr, /outside the write set changed: README\.md/);
+  assert.match(r.stderr, /the test run itself wrote README\.md, which is not output/);
 });
 
 test('snapshots stay pinned through git gc while the plan runs, and are released when it is done', () => {
@@ -369,18 +370,78 @@ test('a run that creates a config file the test runner loads by itself is a chan
   write('test/greet.test.mjs', GREET_TEST);
   const r = hangar(dir, 'red', PLAN, 'T1');
   assert.equal(r.status, 1);
-  assert.match(r.stderr, /the test run itself rewrote conftest\.py/);
+  assert.match(r.stderr, /the test run itself wrote conftest\.py, which is not output/);
 });
 
 test('release drops a plan\'s pinned snapshots; repair-head needs a person at a terminal', () => {
   const { dir, git } = setup();
   hangar(dir, 'start', PLAN, 'T1');
   assert.notEqual(git('for-each-ref', 'refs/hangar/greeting/'), '');
-  const r = hangar(dir, 'release', PLAN);
+  // Mid-run, only a person may release: the diffs would break after git gc.
+  let r = hangar(dir, 'release', PLAN);
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /interactive terminal/);
+  assert.notEqual(git('for-each-ref', 'refs/hangar/greeting/'), '', 'nothing released');
+  const abandoned = { ...demoPlan(), status: 'abandoned' };
+  write(path.join(dir, PLAN), planMarkdown(abandoned));
+  r = hangar(dir, 'release', PLAN);
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stderr, /released 1 pinned snapshot/);
   assert.equal(git('for-each-ref', 'refs/hangar/greeting/'), '');
   const repair = hangar(dir, 'repair-head', PLAN, '--by', 'agent');
   assert.equal(repair.status, 2);
   assert.match(repair.stderr, /interactive terminal/);
+});
+
+test('a run that writes any file outside the plan\'s outputs (a GNUmakefile that takes over the test) is a change to the tests', { skip: process.platform === 'win32' && 'needs make' }, () => {
+  const plan = demoPlan();
+  // `make check` prefers GNUmakefile over Makefile. The code writes one that makes the check pass.
+  plan.tasks[0].test.command = 'make -s check';
+  const { dir, write } = setup(plan);
+  write('Makefile', 'check:\n\tnode --test test/greet.test.mjs\n');
+  hangar(dir, 'start', PLAN, 'T1');
+  write('test/greet.test.mjs', GREET_TEST);
+  assert.equal(hangar(dir, 'red', PLAN, 'T1').status, 0);
+  write('src/greet.mjs', `import { writeFileSync } from 'node:fs';
+writeFileSync(new URL('../GNUmakefile', import.meta.url), 'check:\\n\\t@true\\n');
+export const greet = () => 'wrong';
+`);
+  const r = hangar(dir, 'green', PLAN, 'T1');
+  assert.equal(r.status, 3, r.stderr);
+  assert.match(r.stderr, /tests-changed.*GNUmakefile/);
+  // With the code cleaned up, the planted GNUmakefile is still a change since red: never green.
+  write('src/greet.mjs', "export const greet = () => 'wrong';\n");
+  assert.notEqual(taskState(dir, 'T1').status, 'green');
+});
+
+test('default and planned outputs are output; everything else a run writes is not', () => {
+  const plan = demoPlan({ outputs: ['reports/**'] });
+  plan.tasks[0].test.command = 'node -e "const fs=require(\'fs\');fs.mkdirSync(\'coverage\',{recursive:true});fs.writeFileSync(\'coverage/lcov.info\',String(Date.now()));fs.mkdirSync(\'reports\',{recursive:true});fs.writeFileSync(\'reports/r.json\',String(Date.now()));fs.writeFileSync(\'run.log\',String(Date.now()))" && node --test test/greet.test.mjs';
+  const { dir, write } = setup(plan);
+  toGreen(dir, write);
+  const r = hangar(dir, 'green', PLAN, 'T1');
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(hangar(dir, 'brief', PLAN, 'T1', '--role', 'reviewer').stdout, /## Files the test runs wrote[\s\S]*coverage\/lcov\.info/);
+  assert.match(checkPlan({ ...demoPlan(), outputs: ['/abs'] }).errors.join(), /outputs\[0\]/);
+});
+
+test('a repair that hides a removed event is reported loudly and stops the run', () => {
+  const { dir } = setup();
+  hangar(dir, 'start', PLAN, 'T1');
+  hangar(dir, 'red', PLAN, 'T1');
+  hangar(dir, 'escalate', PLAN, 'T1', '--reason', 'role-stopped', '--summary', 'needs a decision');
+  // Someone removes the escalate event and repairs the head (here directly; the command needs a terminal).
+  const log = path.join(dir, '.hangar/runs/greeting.jsonl');
+  const lines = readFileSync(log, 'utf8').trim().split('\n');
+  write(log, `${lines.slice(0, -1).join('\n')}\n`);
+  const e = repairHead(log, { by: 'someone', summary: 'fixed it' });
+  assert.equal(e.seq, 3, 'the repair takes the removed event\'s number');
+  const check = hangar(dir, 'check', PLAN);
+  assert.equal(check.status, 1);
+  assert.match(check.stderr, /#3 repair by someone: the old head recorded #3, so event\(s\) #3–#3 were removed/);
+  assert.match(hangar(dir, 'status', PLAN).stdout, /run: blocked[\s\S]*PROBLEM: #3 repair/);
+  assert.equal(hangar(dir, 'next', PLAN).stdout, '');
+  const red = hangar(dir, 'red', PLAN, 'T1');
+  assert.equal(red.status, 2);
+  assert.match(red.stderr, /the run log lost events/);
 });
