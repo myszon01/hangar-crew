@@ -1,0 +1,245 @@
+// The run log: .hangar/runs/<plan-id>.jsonl, one event per line, append-only, written only by hangar.mjs (or
+// by Agent Hangar following the same spec). The state of every task is computed from it. No dependencies.
+
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import { isObj, limits, sha256, taskDigest } from './plan.mjs';
+
+export const EVENT_TYPES = ['start', 'red', 'green', 'review', 'escalate', 'intervene', 'child', 'check'];
+export const TASK_STATUS = ['pending', 'started', 'red', 'green', 'rework', 'done', 'escalated', 'skipped'];
+export const REASONS = ['rounds-exhausted', 'red-unproven', 'green-unproven', 'out-of-scope', 'tests-changed',
+  'role-stopped', 'check-failed', 'child-unapproved'];
+export const ACTIONS = ['accept-owner', 'side-with-reviewer', 'guidance', 'reassign', 'split', 'skip', 'retry'];
+export const SEVERITIES = ['blocker', 'major', 'minor', 'nit'];
+export const BLOCKING = ['blocker', 'major'];
+
+export const runDir = (root) => path.join(root, '.hangar', 'runs');
+export const runLogPath = (root, planId) => path.join(runDir(root), `${planId}.jsonl`);
+
+export function readEvents(file) {
+  if (!existsSync(file)) return [];
+  const lines = readFileSync(file, 'utf8').split('\n').filter(Boolean);
+  let prev = null;
+  return lines.map((line, i) => {
+    let e;
+    try {
+      e = JSON.parse(line);
+    } catch {
+      throw new Error(`${file}:${i + 1}: not valid JSON`);
+    }
+    if (e.seq !== i + 1 || e.prev !== prev) throw new Error(`${file}:${i + 1}: the log was edited (sequence or hash chain broken)`);
+    prev = sha256(line);
+    return e;
+  });
+}
+
+/** Append one event; sets v, seq, at and prev. */
+export function appendEvent(file, event) {
+  const events = readEvents(file);
+  const lines = existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean) : [];
+  const full = {
+    v: 1,
+    seq: events.length + 1,
+    at: new Date().toISOString().replace(/\.\d+Z$/, 'Z'),
+    ...event,
+    prev: lines.length ? sha256(lines.at(-1)) : null,
+  };
+  mkdirSync(path.dirname(file), { recursive: true });
+  appendFileSync(file, `${JSON.stringify(full)}\n`);
+  return full;
+}
+
+// ---------------------------------------------------------------- verdicts and responses
+
+/** Check a verdict object; returns a list of errors. */
+export function checkVerdict(v, where = 'verdict') {
+  const errors = [];
+  if (!isObj(v)) return [`${where}: must be an object`];
+  if (!['approve', 'changes'].includes(v.verdict)) errors.push(`${where}.verdict: "approve" or "changes"`);
+  if (typeof v.summary !== 'string' || !v.summary.trim()) errors.push(`${where}.summary: required string`);
+  if (!Array.isArray(v.findings)) return [...errors, `${where}.findings: required array (may be empty)`];
+  v.findings.forEach((f, i) => {
+    const w = `${where}.findings[${i}]`;
+    if (!isObj(f)) return errors.push(`${w}: must be an object`);
+    if (!SEVERITIES.includes(f.severity)) errors.push(`${w}.severity: one of ${SEVERITIES.join(', ')}`);
+    if (typeof f.issue !== 'string' || !f.issue.trim()) errors.push(`${w}.issue: required string`);
+    if (typeof f.evidence !== 'string' || !f.evidence.trim()) errors.push(`${w}.evidence: required string`);
+    if (f.line !== undefined && !(Number.isInteger(f.line) && f.line >= 1)) errors.push(`${w}.line: positive integer`);
+  });
+  const blocking = v.findings.some((f) => isObj(f) && BLOCKING.includes(f.severity));
+  if (v.verdict === 'approve' && blocking) errors.push(`${where}: "approve" with a blocker or major finding; the verdict must be "changes"`);
+  if (v.verdict === 'changes' && !blocking) errors.push(`${where}: "changes" needs at least one blocker or major finding`);
+  return errors;
+}
+
+/** Give findings their ids, T<n>.R<round>.F<i>. */
+export const numberFindings = (verdict, taskId, round) => ({
+  ...verdict,
+  findings: verdict.findings.map((f, i) => ({ ...f, id: `${taskId}.R${round}.F${i + 1}` })),
+});
+
+/** Check a developer's response to the blocking findings of the last review. */
+export function checkResponse(r, openFindings) {
+  const errors = [];
+  if (!isObj(r) || !Array.isArray(r.responses)) return ['response: an object with a "responses" array'];
+  const answered = new Set();
+  r.responses.forEach((x, i) => {
+    const w = `responses[${i}]`;
+    if (!isObj(x)) return errors.push(`${w}: must be an object`);
+    if (!openFindings.includes(x.finding)) errors.push(`${w}.finding: "${x.finding}" is not an open finding (${openFindings.join(', ') || 'none'})`);
+    answered.add(x.finding);
+    if (!['fixed', 'disputed'].includes(x.action)) errors.push(`${w}.action: "fixed" or "disputed"`);
+    if (typeof x.note !== 'string' || !x.note.trim()) errors.push(`${w}.note: required string`);
+    if (x.action === 'disputed' && !(typeof x.evidence === 'string' && x.evidence.trim())) errors.push(`${w}.evidence: required when disputing`);
+  });
+  const missing = openFindings.filter((f) => !answered.has(f));
+  if (missing.length) errors.push(`response: no answer for ${missing.join(', ')}`);
+  return errors;
+}
+
+// ---------------------------------------------------------------- state
+
+const freshTask = (task) => ({
+  id: task.id,
+  status: 'pending',
+  rounds: 0,
+  grantedRounds: 0,
+  attempts: { red: 0, green: 0 },
+  digest: taskDigest(task),
+  base: null,
+  redTree: null,
+  greenTree: null,
+  lastReview: null,
+  openFindings: [],
+  responded: false,
+  escalation: null,
+  assignees: null,
+  worktree: null,
+  interventions: [],
+  startedAt: null,
+  updatedAt: null,
+});
+
+/**
+ * Replay the events against the plan. Returns { tasks: Map<id, state>, checks, problems }, where `problems` are
+ * events the rules do not allow (a log written by hand, or by a runner with a bug).
+ */
+export function reduce(plan, events) {
+  const { maxReviewRounds } = limits(plan);
+  const defs = new Map(plan.tasks.map((t) => [t.id, t]));
+  const tasks = new Map(plan.tasks.map((t) => [t.id, freshTask(t)]));
+  const checks = new Map();
+  const problems = [];
+  let lastTaskEventSeq = 0;
+
+  for (const e of events) {
+    if (e.type === 'check') {
+      checks.set(e.name, { ...e, afterTasks: lastTaskEventSeq });
+      continue;
+    }
+    const s = tasks.get(e.task);
+    if (!s) {
+      problems.push(`#${e.seq} ${e.type}: unknown task "${e.task}"`);
+      continue;
+    }
+    lastTaskEventSeq = e.seq;
+    const bad = (why) => problems.push(`#${e.seq} ${e.type} ${e.task}: ${why} (status ${s.status})`);
+    s.updatedAt = e.at;
+    // A replan that changed a task which had not finished starts it again.
+    if (e.taskDigest && e.taskDigest !== s.digest && s.status !== 'done') Object.assign(s, freshTask(defs.get(s.id)));
+    const allowed = maxReviewRounds + s.grantedRounds;
+    switch (e.type) {
+      case 'start':
+        if (s.status !== 'pending') { bad('a task starts only from pending'); break; }
+        Object.assign(s, { status: 'started', base: e.tree, attempts: { red: 0, green: 0 }, startedAt: s.startedAt ?? e.at });
+        if (e.assignees) s.assignees = e.assignees;
+        if (e.worktree) s.worktree = e.worktree;
+        break;
+      case 'red':
+        if (!['started', 'rework'].includes(s.status)) { bad('red runs after start, or in rework'); break; }
+        if (e.proven) Object.assign(s, { status: 'red', redTree: e.tree, attempts: { ...s.attempts, red: 0 } });
+        else s.attempts.red++;
+        break;
+      case 'green':
+        if (!['started', 'red', 'green', 'rework'].includes(s.status)) { bad('green runs after red, start (change tasks) or rework'); break; }
+        if (s.status === 'started' && (defs.get(s.id).kind ?? 'code') === 'code') { bad('a code task needs red first'); break; }
+        if (e.response) s.responded = true;
+        if (e.proven) Object.assign(s, { status: 'green', greenTree: e.tree, attempts: { ...s.attempts, green: 0 } });
+        else s.attempts.green++;
+        break;
+      case 'review': {
+        if (s.status !== 'green') { bad('a review needs green first'); break; }
+        if (e.tree !== s.greenTree) { bad('the reviewed tree is not the tree that was proven green'); break; }
+        s.rounds++;
+        s.lastReview = e.verdict;
+        s.openFindings = e.verdict.findings.filter((f) => BLOCKING.includes(f.severity)).map((f) => f.id);
+        s.responded = false;
+        if (e.verdict.verdict === 'approve') s.status = 'done';
+        else if (s.rounds < allowed) Object.assign(s, { status: 'rework', attempts: { red: 0, green: 0 } });
+        else s.status = 'rework-exhausted'; // must be followed by an escalate event
+        break;
+      }
+      case 'escalate':
+        if (['done', 'skipped', 'escalated'].includes(s.status)) { bad('nothing to escalate'); break; }
+        Object.assign(s, { status: 'escalated', escalation: { reason: e.reason, summary: e.summary, question: e.question, at: e.at } });
+        break;
+      case 'intervene': {
+        if (s.status !== 'escalated') { bad('a person intervenes on an escalated task'); break; }
+        s.interventions.push(e.intervention);
+        const { action, grantRounds = 0 } = e.intervention;
+        s.grantedRounds += grantRounds;
+        s.escalation = null;
+        s.attempts = { red: 0, green: 0 };
+        // Back to work: rework once there is something to rework, else to the first step again.
+        const resume = s.redTree || ((defs.get(s.id).kind ?? 'code') !== 'code' && s.greenTree) ? 'rework' : 'started';
+        if (action === 'accept-owner') s.status = 'done';
+        else if (action === 'side-with-reviewer' || action === 'guidance') s.status = resume;
+        else if (action === 'reassign') {
+          s.assignees = { ...s.assignees, ...e.intervention.reassign };
+          s.status = resume;
+        } else if (action === 'split' || action === 'skip') s.status = 'skipped';
+        else if (action === 'retry') s.status = 'pending';
+        if (s.status === 'rework' && s.rounds >= maxReviewRounds + s.grantedRounds) {
+          bad('no review rounds left: grant at least one (grantRounds)');
+        }
+        break;
+      }
+      case 'child':
+        if (s.status !== 'started' || (defs.get(s.id).kind ?? 'code') !== 'plan') { bad('only a started plan task settles from its child plan'); break; }
+        if (e.run === 'done') s.status = 'done';
+        break;
+      default:
+        bad(`unknown event type "${e.type}"`);
+    }
+  }
+  for (const s of tasks.values()) {
+    if (s.status === 'rework-exhausted') {
+      problems.push(`${s.id}: review rounds used up but not escalated`);
+      s.status = 'escalated';
+    }
+  }
+  return { tasks, checks, problems, lastTaskSeq: lastTaskEventSeq };
+}
+
+/** Pending tasks whose dependencies are all done, in plan order. */
+export function readyTasks(plan, tasks) {
+  return plan.tasks
+    .filter((t) => tasks.get(t.id).status === 'pending' && (t.dependsOn ?? []).every((d) => tasks.get(d)?.status === 'done'))
+    .map((t) => t.id);
+}
+
+/** not-started | in-progress | blocked | checks | done ("checks": every task finished, plan checks not yet passed). */
+export function runStatus(plan, { tasks, checks, lastTaskSeq }) {
+  const all = [...tasks.values()];
+  if (all.every((s) => s.status === 'pending')) return 'not-started';
+  if (all.every((s) => ['done', 'skipped'].includes(s.status))) {
+    // Each check's latest result must be a pass recorded after the last task event.
+    const passed = (plan.checks ?? []).every((c, i) => {
+      const r = checks.get(c.name ?? `checks[${i}]`);
+      return r?.proven === true && r.seq > lastTaskSeq;
+    });
+    return passed ? 'done' : 'checks';
+  }
+  const active = all.some((s) => ['started', 'red', 'green', 'rework'].includes(s.status));
+  return !active && readyTasks(plan, tasks).length === 0 ? 'blocked' : 'in-progress';
+}

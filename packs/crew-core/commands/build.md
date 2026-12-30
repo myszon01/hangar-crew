@@ -5,72 +5,52 @@ argument-hint: "[path to plan, default: the approved plan in .hangar/plans]"
 
 Build the Hangar plan at: $ARGUMENTS
 
-Follow the `hangar-plan` skill; `references/plan-format.md` (section 6) defines the loop and is the authority
-where this summary is short. Below, `<skill>` is the `hangar-plan` skill's directory and `<plan>` the plan file.
+You are the **runner**. The `hangar-plan` skill has the format (`references/plan-format.md`) and the script
+that does every step: below, `H` stands for `node <hangar-plan skill dir>/scripts/hangar.mjs` and `P` for the
+plan file. `H` records each step in `.hangar/runs/<plan-id>.jsonl` and decides red, green and escalation from
+exit codes and file changes. Never write the run log or the plan file yourself, and never treat a role's
+report as proof.
 
 ## Before you start
 
-1. If no path was given, use the only plan in `.hangar/plans/` whose status is `approved` or `in-progress`;
-   if there are none or several, ask which one and stop.
-2. Run `node <skill>/scripts/check-plan.mjs <plan>`. Stop on errors. Stop unless the status is `approved` or
-   `in-progress`: a draft needs a person's approval first (`/plan`).
-3. You must be able to delegate to the `tester`, `developer` (or the task's `owner`) and `reviewer`
-   subagents, each starting fresh. If this agent cannot run subagents, stop and say so: the review must be
-   independent, so do not play all the roles in one context. (Agent Hangar can run the plan as separate
-   sessions instead.)
-4. You are the **runner** and the only writer of the plan file. Roles never edit it. Set the plan to
-   `in-progress` when you start the first task.
+1. If no path was given, use the only plan in `.hangar/plans/` that `H status <file>` shows as approved and
+   not done; if there are none or several, ask which one and stop.
+2. Run `H check P`. Stop on errors. If the plan is a draft, stop: a person approves it (see `/plan`).
+3. You must be able to delegate to the `tester`, the task's owner (`developer` or a language pack's
+   developer) and the `reviewer` as subagents that start fresh. If this agent cannot run subagents, stop and
+   say so: the review must be independent, so do not play all the roles in one context. Agent Hangar can run
+   the plan as separate sessions instead.
 
-## For each ready task
+## Each task
 
-Get the next task with `node <skill>/scripts/check-plan.mjs <plan> --ready` (the first id), one task at a
-time. Before the task starts, record `base=$(node <skill>/scripts/worktree.mjs snapshot)`.
+Take the next task with `H next P` (prints nothing when no task is ready) and run `H start P <task>`.
+For every delegation, give the role the output of `H brief P <task> --role tester|owner|reviewer` and nothing
+it does not need. Exit codes of `H`: 0 proven or approved, 1 not proven or changes requested (try again),
+2 you made a usage mistake and nothing was recorded (read the message), 3 the task is escalated (stop
+working on it).
 
-Give each role a self-contained brief: the plan's goal, the task (id, title, description, owner, files,
-acceptance items, test command), the project directory, and what it must not do (write outside `files`,
-commit, push, publish, add dependencies). Subagents start cold: include what they need, not this whole chat.
+- **`kind: "code"`**
+  1. **Red.** Delegate to the `tester`. Then `H red P <task>`. On 1, give the tester the message and the
+     brief again.
+  2. **Green.** Delegate to the owner. Then `H green P <task>`. On 1, give the owner the message and the new
+     brief (it shows the failing run). After a review asked for changes, save the owner's reply to a file and
+     pass it with `--response <file>`; `H` refuses a green run until every blocking finding is answered.
+  3. **Review.** Delegate to the `reviewer`. Save its whole reply to a file and run `H review P <task> <file>`.
+     On 2 with a verdict error, ask the reviewer once to fix its block. On 1 (changes): if a finding is about
+     the tests, delegate to the tester first and run `H red P <task>` again; then go back to step 2.
+- **`kind: "change"`**: no red. Delegate to the owner, `H green P <task>`, then review as above.
+- **`kind: "plan"`**: run `H child P <task>`. If the child plan is approved but not done, build it first with
+  these same steps, then run `H child P <task>` again.
 
-After every step you **prove** the result yourself, append the evidence line that `run-phase.mjs` prints to
-the task's `evidence`, update `status` and `rounds`, and run `check-plan.mjs` again. A role saying "tests fail"
-or "tests pass" is never evidence.
+If a role stops and says it cannot go on (it needs a file outside its write set, a dependency, an answer),
+run `H escalate P <task> --reason role-stopped --summary "<what it needs>" --question "<what to decide>"`.
 
-1. **Red** (`kind: "code"` only). Delegate to the `tester`. Then run
-   `node <skill>/scripts/run-phase.mjs red --by build -- <test.command>` (with `--cwd` and `--timeout` from
-   the task's `test` if set) and `node <skill>/scripts/worktree.mjs scope $base <plan> <task>`.
-   Proven and in scope → status `red`, fill in each acceptance item's `testRef` from the tester's reply, and
-   record `red=$(node <skill>/scripts/worktree.mjs snapshot)`.
-   Not proven (exit 0 or timeout) or out of scope → send the output back to the tester, up to `maxAttempts`
-   (default 3) tries in all, then escalate.
-2. **Green.** Delegate to the task's `owner` with the failing tests and the red output. Then run
-   `run-phase.mjs green --by build -- <test.command>` and `worktree.mjs scope $base <plan> <task>`. Also check
-   that the tester's tests are unchanged since red: `node <skill>/scripts/worktree.mjs diff $red <test files>`
-   must print nothing.
-   Proven, in scope, tests intact → status `green`. Otherwise send it back to the owner, up to `maxAttempts`
-   tries, then escalate. For `kind: "change"` tasks this is the first step.
-3. **Review.** Status `review`. Delegate to the `reviewer` with the brief, the diff
-   (`node <skill>/scripts/worktree.mjs diff $base`) and the green evidence. Save its reply and check it with
-   `node <skill>/scripts/check-plan.mjs --verdict <reply file>`; if the verdict block is missing or invalid,
-   ask the reviewer once to fix it. Add 1 to `rounds` and append
-   `{ "phase": "review", "at": …, "by": "reviewer", "round": <rounds>, "verdict": <verdict> }`.
-   - `approve` → if `worktree.mjs snapshot` still equals the green evidence's `tree`, status `done`;
-     otherwise prove green again first.
-   - `changes` and `rounds` < `maxReviewRounds` (default 3) → status `rework`. Findings about the tests go
-     to the tester first (and red is proven again for the changed tests); then the owner gets the findings,
-     and you continue at step 2.
-   - `changes` and `rounds` = `maxReviewRounds` → escalate.
-4. **Escalate** means: status `escalated`, an `{ "phase": "escalation", … "summary": "<why>" }` evidence
-   entry, and a short note for the person with the open findings or failing output. Then carry on with other
-   ready tasks that do not depend on it, and report all escalations at the end.
+When `H next P` prints nothing: if `H status P` shows every task done or skipped, run `H checks P`. Escalated
+tasks wait for a person; carry on with any other ready task first.
 
-`kind: "plan"` tasks: if the child plan is approved, build it the same way, then mark the task `done` when
-the child plan is `done`. If it is not approved, escalate the task.
+## Finish
 
-## When no task is ready
-
-If every task is `done` or `skipped`, run each plan-level `checks` entry with
-`run-phase.mjs check --by build -- <command>` and record the results on the plan's last task. All proven →
-plan status `done`. Otherwise leave the plan `in-progress` and report the failures.
-
-Finish with a short report: each task with its status, the commands that proved red and green, review rounds
-used, escalations and what the person needs to decide. Do not commit, push, open pull requests or publish
-unless the person explicitly asks.
+Show `H status P` and a short report: each task with its result, the review rounds used, and for each
+escalated task its reason and the question for the person. A person answers in Agent Hangar or with
+`hangar.mjs intervene` in their own terminal; you never record a decision for them. Do not commit, push,
+open pull requests or publish unless the person explicitly asks.

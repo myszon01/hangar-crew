@@ -23,5 +23,26 @@
   ],
   "npm": {
     "scope": "@myszon01"
+  },
+  "hangar": {
+    "requires": [],
+    "roles": [
+      {
+        "name": "planner",
+        "fills": "planner"
+      },
+      {
+        "name": "tester",
+        "fills": "tester"
+      },
+      {
+        "name": "developer",
+        "fills": "owner"
+      },
+      {
+        "name": "reviewer",
+        "fills": "reviewer"
+      }
+    ]
   }
 }

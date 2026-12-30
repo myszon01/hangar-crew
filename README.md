@@ -16,36 +16,42 @@ own in any of those agents; Agent Hangar lets you pick packs per project or per 
 ## The build loop
 
 ```
-/plan <request>  →  .hangar/plans/<id>.md  →  you review and approve  →  /build
-                                                                         │
-             for each ready task, in dependency order:                   ▼
-   red     tester writes failing tests     proven by a non-zero exit code of the task's test command
-   green   developer makes them pass       proven by exit code 0, run again by the runner (not the developer)
-   review  independent, read-only reviewer approve → done; changes → back to green;
-                                           after 3 rounds → escalated to you
+/plan <request>  →  .hangar/plans/<id>.md  →  a person approves it  →  /build
+                                                                        │
+             for each ready task, in dependency order:                  ▼
+   red     tester writes failing tests     the test command fails, and only testFiles changed
+   green   developer makes them pass       exit code 0, only files changed, tests untouched
+   review  independent, read-only reviewer approve → done; changes → rework;
+                                           after 3 rounds → escalated to a person
 ```
 
 - **One format** for plans and roadmaps: [`docs/plan-format.md`](docs/plan-format.md) (`hangar-plan/1`). A
-  plan is Markdown with one ```` ```json hangar-plan ```` block; Agent Hangar reads the same file.
-- **Proof comes from exit codes, not from a model's word.** The `hangar-plan` skill ships zero-dependency
-  Node scripts that check a plan, run the red/green commands and record evidence, and check that a task only
-  changed the files it was allowed to.
+  plan is Markdown with one ```` ```json hangar-plan ```` block. Agent Hangar reads the same files.
+- **Proof comes from the runner, not from a model's word.** The `hangar-plan` skill ships `hangar.mjs`, a
+  zero-dependency Node script. It runs each step's test command itself and checks which files changed. It
+  records every step in an append-only run log (`.hangar/runs/<plan-id>.jsonl`), and every task's state is
+  computed from that log.
+- **People decide.** Only a person approves a plan; the approval carries a digest, so any later edit shows.
+  Only a person decides what happens to an escalated task. Outside Agent Hangar, both are `hangar.mjs`
+  commands that refuse to run without an interactive terminal.
 - **Read-only roles are read-only by configuration**: `planner` and `reviewer` get only
-  `read, grep, glob, list`, so the agent itself refuses edits and shell commands (see the support table for
-  where that is not enforced yet).
-- **Bounded**: at most 3 review rounds per task (and a few attempts per red or green step), then a person
-  decides.
+  `read, grep, glob, list` (see the table below for where this is not enforced yet).
+- **Bounded**: at most 3 review rounds per task and a few attempts per red or green step. Only a person can
+  grant more.
+- Tasks run one at a time in your checkout. Agent Hangar can give each task its own git worktree; `/build`
+  does not.
 
 ## Roles
 
-The catalog's 22 roles were merged into four for crew-core; language packs add specialists.
+| role | tools | job |
+|------|-------|-----|
+| `planner` | read, grep, glob, list | Studies the project, and writes the plan and its acceptance tests |
+| `tester` | read, grep, glob, list, write, edit, bash | Writes failing tests, only in the task's `testFiles` |
+| `developer` | read, grep, glob, list, write, edit, bash, todo | Makes them pass, only in the task's `files`; answers review findings |
+| `reviewer` | read, grep, glob, list | Checks the change, the tests and the red run; returns a verdict |
 
-| role | tools | replaces |
-|------|-------|----------|
-| `planner` | read, grep, glob, list | planner, project-analyzer |
-| `tester` | read, grep, glob, list, write, edit, bash (tests only, inside the task's files) | java-unit-tester, jest-test-generator, go-unit-tester, maven-test-executor (language specifics move to language packs) |
-| `developer` | read, grep, glob, list, write, edit, bash, todo | java-developer, java-implementer and the other implementers (as above) |
-| `reviewer` | read, grep, glob, list | code-reviewer, validator, module reviewer |
+Language packs add roles named `<pack>-<role>` (e.g. `typescript-developer`) and declare them in their
+`bundle.json` under `"hangar"`.
 
 ## Install
 
@@ -74,14 +80,16 @@ npx agentic-bundle uninstall all --source packs/crew-core --dir ~/code/my-projec
 | `/plan`, `/build` | ✅ | ✅ | user scope only ¹ | ✅ |
 | roles as subagents | ✅ | ✅ | ✅ | — ² |
 | read-only allowlists enforced | ✅ ³ | ✅ | — ⁴ | — |
-| `/build` | ✅ | ✅ | ✅ (with `--scope user`) | stops: no subagents ² |
+| `/build` | ✅ | ✅ | ✅ (with `--scope user`) | — (stops: no subagents) ² |
 
 ¹ Codex has no per-project prompts; install with `--scope user`.
 ² pi has no subagents in agentic-bundle yet. `/plan` works (the session plans read-only itself); `/build`
 stops rather than play tester, developer and reviewer in one context.
-³ agentic-bundle 0.2.0 (the version on npm) writes `LS` for `list`, which Claude Code doesn't have; 0.2.1
-fixes it.
-⁴ agentic-bundle drops `tools` for Codex agents, so Codex relies on the role's instructions.
+³ Except `list`: the agentic-bundle version this repository uses (0.2.0, the newest on npm) writes `LS` for
+it, a tool Claude Code doesn't have. Glob still lists files. agentic-bundle 0.2.1 fixes this but is not
+published yet.
+⁴ agentic-bundle drops `tools` for Codex agents and writes no `sandbox_mode = "read-only"`, so on Codex the
+read-only roles rely on their instructions.
 
 These gaps belong in agentic-bundle, not in workarounds here; they are tracked there.
 
@@ -89,7 +97,7 @@ These gaps belong in agentic-bundle, not in workarounds here; they are tracked t
 
 ```bash
 npm ci
-npm test            # plan-format checker, scripts, and every pack's structure
+npm test            # the plan checker, hangar.mjs end to end, and every pack's structure
 npm run validate    # agentic-bundle validate, for every pack
 npm run build       # dist/<pack>/<agent>/
 ```

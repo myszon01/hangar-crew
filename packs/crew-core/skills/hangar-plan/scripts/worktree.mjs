@@ -1,48 +1,49 @@
-#!/usr/bin/env node
-// Snapshots of the working tree, for /build. Never changes the index, HEAD or any file.
-//
-//   node worktree.mjs snapshot                         print a git tree id for the working tree as it is now
-//                                                      (tracked and untracked files, .gitignore respected,
-//                                                      .hangar/ left out so plan edits do not change it)
-//   node worktree.mjs diff <tree> [paths...]           print the diff from <tree> to the working tree now
-//                                                      (only for the given paths, if any)
-//   node worktree.mjs scope <tree> <plan.md> <task>    list files changed since <tree>; exit 1 if any is
-//                                                      outside the task's write set ("files")
+// Snapshots of the working tree. Never changes the index, HEAD or any file. No dependencies.
 
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { checkPlanFile } from './check-plan.mjs';
 
-function git(args, opts = {}) {
-  const r = spawnSync('git', args, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, ...opts });
+export function git(args, opts = {}) {
+  const r = spawnSync('git', ['-c', 'core.quotePath=false', ...args], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, ...opts });
   if (r.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${(r.stderr || r.error?.message || '').trim()}`);
   return r.stdout;
 }
 
-/** Tree id of the working tree, written through a temporary copy of the index. */
-export function snapshot(cwd = '.') {
-  const top = git(['rev-parse', '--show-toplevel'], { cwd }).trim();
-  const index = path.resolve(top, git(['rev-parse', '--git-path', 'index'], { cwd: top }).trim());
+export const projectRoot = (cwd = '.') => path.resolve(git(['rev-parse', '--show-toplevel'], { cwd }).trim());
+
+/** A path relative to the project root, with "/" separators. */
+export const relToRoot = (root, file) => path.relative(root, path.resolve(file)).split(path.sep).join('/');
+
+/**
+ * Git tree id of the working tree: tracked and untracked files, .gitignore respected, `.hangar/` and the
+ * `exclude` paths (relative to the root) left out. Written through a temporary copy of the index.
+ */
+export function snapshot(root, { exclude = [] } = {}) {
+  const index = path.resolve(root, git(['rev-parse', '--git-path', 'index'], { cwd: root }).trim());
   const dir = mkdtempSync(path.join(tmpdir(), 'hangar-index-'));
   const tmpIndex = path.join(dir, 'index');
   try {
     if (existsSync(index)) copyFileSync(index, tmpIndex);
     const env = { ...process.env, GIT_INDEX_FILE: tmpIndex };
-    git(['add', '-A', '--', '.', ':(exclude).hangar'], { cwd: top, env });
-    // Files already tracked under .hangar/ stay in the copied index; drop them so plan edits never change the id.
-    git(['rm', '-r', '--cached', '-q', '--ignore-unmatch', '--', '.hangar'], { cwd: top, env });
-    return git(['write-tree'], { cwd: top, env }).trim();
+    const skip = ['.hangar', ...exclude];
+    git(['add', '-A', '--', '.', ...skip.map((p) => `:(exclude,literal)${p}`)], { cwd: root, env });
+    // Paths already tracked stay in the copied index; drop them so they never change the id.
+    git(['rm', '-r', '--cached', '-q', '--ignore-unmatch', '--', ...skip.map((p) => `:(literal)${p}`)], { cwd: root, env });
+    return git(['write-tree'], { cwd: root, env }).trim();
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 }
 
-export function changedFiles(tree, cwd = '.') {
-  const now = snapshot(cwd);
-  return git(['diff', '--name-only', '--no-renames', tree, now], { cwd }).split('\n').filter(Boolean);
+/** Files that differ between two tree ids. */
+export function changedFiles(root, from, to) {
+  return git(['diff', '--name-only', '--no-renames', '-z', from, to], { cwd: root }).split('\0').filter(Boolean);
+}
+
+export function diff(root, from, to, paths = []) {
+  return git(['diff', '--no-renames', from, to, '--', ...paths.map((p) => `:(literal)${p}`)], { cwd: root });
 }
 
 /** Glob → RegExp: `**` any depth, `*` within one path segment, `?` one character; paths use `/`. */
@@ -60,54 +61,9 @@ export function globToRegExp(glob) {
     else if (c === '?') re += '[^/]';
     else re += c.replace(/[.+^${}()|[\]\\]/g, '\\$&');
   }
-  return new RegExp(`^${re}$`);
+  return new RegExp(`^${re}$`, 'u');
 }
 
-export function outsideWriteSet(files, globs) {
-  const res = globs.map(globToRegExp);
-  return files.filter((f) => !res.some((re) => re.test(f)));
-}
-
-function main([cmd, ...args]) {
-  if (cmd === 'snapshot') {
-    console.log(snapshot());
-    return 0;
-  }
-  if (cmd === 'diff' && args.length >= 1) {
-    const [tree, ...paths] = args;
-    process.stdout.write(git(['diff', '--no-renames', tree, snapshot(), '--', ...paths]));
-    return 0;
-  }
-  if (cmd === 'scope' && args.length === 3) {
-    const [tree, planFile, taskId] = args;
-    const { plan, errors } = checkPlanFile(planFile);
-    if (errors.length) {
-      errors.forEach((e) => console.error(`error: ${e}`));
-      return 2;
-    }
-    const task = plan.tasks.find((t) => t.id === taskId);
-    if (!task) {
-      console.error(`error: no task ${taskId} in ${planFile}`);
-      return 2;
-    }
-    // The plan file itself is written by the runner, so it never counts against a task.
-    const top = git(['rev-parse', '--show-toplevel']).trim();
-    const planRel = path.relative(top, path.resolve(planFile)).split(path.sep).join('/');
-    const changed = changedFiles(tree).filter((f) => f !== planRel);
-    const outside = outsideWriteSet(changed, task.files ?? []);
-    changed.forEach((f) => console.log(`${outside.includes(f) ? 'OUTSIDE' : 'ok'}\t${f}`));
-    if (outside.length) console.error(`${outside.length} file(s) changed outside ${taskId}'s write set`);
-    return outside.length ? 1 : 0;
-  }
-  console.error('usage: worktree.mjs snapshot | diff <tree> [paths...] | scope <tree> <plan.md> <task-id>');
-  return 2;
-}
-
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  try {
-    process.exitCode = main(process.argv.slice(2));
-  } catch (e) {
-    console.error(`error: ${e.message}`);
-    process.exitCode = 2;
-  }
-}
+export const matches = (file, globs) => globs.some((g) => globToRegExp(g).test(file));
+export const outside = (files, globs) => files.filter((f) => !matches(f, globs));
+export const inside = (files, globs) => files.filter((f) => matches(f, globs));

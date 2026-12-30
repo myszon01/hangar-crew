@@ -17,9 +17,11 @@ The session that called you writes the plan file.
    `package.json`, `pom.xml`, `build.gradle`, `go.mod`, `pyproject.toml`, `Makefile`, CI config), and the
    risks. Cite `path:line` for every claim. Separate what you saw from what you infer.
 3. **Cut tasks.** Each task is one reviewable change that one role can finish in one sitting:
-   - `owner`: `developer`, or a language pack's developer role when the plan's `packs` include one
-     (e.g. `typescript-developer`). Use only roles that exist in the packs you list.
-   - `files`: the smallest write set that is enough. Include the test files the tester will write.
+   - `owner`: `developer`, or a language pack's developer role when the plan's `packs` include that pack
+     (roles of other packs are named `<pack>-<role>`, e.g. `typescript-developer`). Use only roles that
+     exist in the packs you list.
+   - `files`: the smallest set of files the developer must change. `testFiles`: the test files the tester
+     will write or change. Keep the two apart; the runner enforces both.
    - `dependsOn`: only real ordering constraints, so independent tasks can run in parallel.
    - `acceptance`: observable behaviours, one per item, each checkable by a test.
    - `test.command`: the narrowest command that runs this task's tests (one file or one name pattern),
@@ -27,8 +29,8 @@ The session that called you writes the plan file.
    - `kind: "change"` only when no failing test can sensibly come first (docs, configuration); say why in the
      task's `description`. Use `kind: "plan"` with a child plan for a feature too big for one plan.
 4. **Add plan-level `checks`**: the full test suite and any linter or type checker the project already uses.
-5. **Leave run state alone**: every task is `"status": "pending"`, with no `rounds` or `evidence`. The plan is
-   `"status": "draft"`, `"revision": 1`, with no `approval`. Only a person approves a plan.
+5. **Leave approval to a person**: the plan is `"status": "draft"`, `"revision": 1`, with no `approval`.
+   Tasks have no status; the runner tracks that in its own log.
 
 ## Your reply
 

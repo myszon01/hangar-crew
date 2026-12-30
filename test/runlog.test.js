@@ -1,0 +1,81 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { taskDigest } from '../packs/crew-core/skills/hangar-plan/scripts/plan.mjs';
+import { checkResponse, readyTasks, reduce, runStatus } from '../packs/crew-core/skills/hangar-plan/scripts/runlog.mjs';
+import { demoPlan } from './helpers.js';
+
+const plan = demoPlan();
+const d1 = taskDigest(plan.tasks[0]);
+let seq = 0;
+const ev = (type, extra = {}) => ({ v: 1, seq: ++seq, at: '2026-12-30T10:00:00Z', type, task: 'T1', taskDigest: d1, ...extra });
+const changes = (round) => ev('review', { round, tree: 'g', verdict: { verdict: 'changes', summary: 's', findings: [{ id: `T1.R${round}.F1`, severity: 'major', issue: 'i', evidence: 'e' }] } });
+const toRework = () => [ev('start', { tree: 'b' }), ev('red', { proven: true, tree: 'r' }), ev('green', { proven: true, tree: 'g' }), changes(1)];
+const state = (events) => reduce(plan, events).tasks.get('T1');
+
+test('rounds are never reset; a person can grant more', () => {
+  const events = [...toRework(), ev('green', { proven: true, tree: 'g', response: {} }), changes(2),
+    ev('green', { proven: true, tree: 'g', response: {} }), changes(3), ev('escalate', { reason: 'rounds-exhausted' })];
+  let s = state(events);
+  assert.equal(s.status, 'escalated');
+  assert.equal(s.rounds, 3);
+  const iv = (action, extra = {}) => ev('intervene', { intervention: { id: 'T1.I1', by: 'p', action, ...extra } });
+  const r = reduce(plan, [...events, iv('side-with-reviewer')]);
+  assert.match(r.problems.join(), /no review rounds left/);
+  s = state([...events, iv('guidance', { grantRounds: 1, note: 'Use the locale' })]);
+  assert.equal(s.status, 'rework');
+  assert.equal(s.rounds, 3, 'kept');
+  assert.equal(s.grantedRounds, 1);
+  assert.equal(state([...events, iv('accept-owner', { overrides: ['T1.R3.F1'] })]).status, 'done');
+  assert.equal(state([...events, iv('skip')]).status, 'skipped');
+  assert.equal(state([...events, iv('retry', { grantRounds: 1 })]).status, 'pending');
+  assert.equal(state([...events, iv('reassign', { grantRounds: 1, reassign: { owner: { agent: 'codex' } } })]).assignees.owner.agent, 'codex');
+});
+
+test('an intervention on a code task with no proven red sends it back to the tester', () => {
+  const s = state([ev('start', { tree: 'b' }), ev('red', { proven: false }), ev('escalate', { reason: 'red-unproven' }),
+    ev('intervene', { intervention: { id: 'T1.I1', by: 'p', action: 'guidance', note: 'Test the public API' } })]);
+  assert.equal(s.status, 'started');
+  assert.equal(s.attempts.red, 0);
+});
+
+test('rounds used up without an escalate event is a problem', () => {
+  const events = [...toRework(), ev('green', { proven: true, tree: 'g' }), changes(2), ev('green', { proven: true, tree: 'g' }), changes(3)];
+  const r = reduce(plan, events);
+  assert.match(r.problems.join(), /not escalated/);
+  assert.equal(r.tasks.get('T1').status, 'escalated');
+});
+
+test('events out of order are problems, not state changes', () => {
+  let r = reduce(plan, [ev('green', { proven: true, tree: 'g' })]);
+  assert.match(r.problems[0], /green runs after/);
+  r = reduce(plan, [ev('start', { tree: 'b' }), ev('green', { proven: true, tree: 'g' })]);
+  assert.match(r.problems[0], /a code task needs red first/);
+  r = reduce(plan, [ev('start', { tree: 'b' }), ev('red', { proven: true, tree: 'r' }), ev('green', { proven: true, tree: 'g' }), ev('review', { round: 1, tree: 'other', verdict: { verdict: 'approve', findings: [] } })]);
+  assert.match(r.problems[0], /not the tree that was proven green/);
+});
+
+test('a replan that changes an unfinished task starts it again', () => {
+  const s = state([...toRework(), ev('green', { proven: false, taskDigest: 'sha256:changed' })]);
+  assert.equal(s.status, 'pending');
+});
+
+test('ready tasks and run status', () => {
+  const done = [ev('start', { tree: 'b' }), ev('red', { proven: true, tree: 'r' }), ev('green', { proven: true, tree: 'g' }),
+    ev('review', { round: 1, tree: 'g', verdict: { verdict: 'approve', summary: 's', findings: [] } })];
+  let r = reduce(plan, done);
+  assert.deepEqual(readyTasks(plan, r.tasks), ['T2']);
+  assert.equal(runStatus(plan, r), 'in-progress');
+  const t2 = (type, extra) => ({ ...ev(type, extra), task: 'T2', taskDigest: taskDigest(plan.tasks[1]) });
+  r = reduce(plan, [...done, t2('start', { tree: 'g' }), t2('green', { proven: true, tree: 'h' }), t2('review', { round: 1, tree: 'h', verdict: { verdict: 'approve', summary: 's', findings: [] } })]);
+  assert.equal(runStatus(plan, r), 'checks');
+  const all = [...done, t2('start', { tree: 'g' }), t2('green', { proven: true, tree: 'h' }), t2('review', { round: 1, tree: 'h', verdict: { verdict: 'approve', summary: 's', findings: [] } })];
+  assert.equal(runStatus(plan, reduce(plan, [...all, { ...ev('check', { name: 'all', proven: false }), task: undefined }])), 'checks');
+  assert.equal(runStatus(plan, reduce(plan, [...all, { ...ev('check', { name: 'all', proven: true }), task: undefined }])), 'done');
+});
+
+test('responses answer every open finding; disputes need evidence', () => {
+  assert.deepEqual(checkResponse({ responses: [{ finding: 'T1.R1.F1', action: 'fixed', note: 'n' }] }, ['T1.R1.F1']), []);
+  assert.match(checkResponse({ responses: [] }, ['T1.R1.F1']).join(), /no answer for T1\.R1\.F1/);
+  assert.match(checkResponse({ responses: [{ finding: 'T1.R1.F1', action: 'disputed', note: 'n' }] }, ['T1.R1.F1']).join(), /evidence: required/);
+  assert.match(checkResponse({ responses: [{ finding: 'X', action: 'fixed', note: 'n' }] }, ['T1.R1.F1']).join(), /not an open finding/);
+});

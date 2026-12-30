@@ -36,6 +36,19 @@ for (const pack of packs) {
   });
 }
 
+for (const pack of packs) {
+  test(`${pack}: roles follow the naming rule and match the "hangar" manifest`, async () => {
+    const bundle = await loadBundle(path.join(root, pack));
+    const roles = bundle.manifest.hangar?.roles ?? [];
+    assert.deepEqual(roles.map((r) => r.name).sort(), bundle.agents.map((a) => a.name).sort(), 'every agent is declared, and only agents');
+    for (const r of roles) {
+      assert.ok(['planner', 'tester', 'owner', 'reviewer'].includes(r.fills), `${r.name}: fills`);
+      if (pack !== 'crew-core') assert.ok(r.name.startsWith(`${pack}-`), `${r.name}: roles of ${pack} are named ${pack}-<role>`);
+    }
+    for (const dep of bundle.manifest.hangar?.requires ?? []) assert.ok(packs.includes(dep), `requires ${dep}`);
+  });
+}
+
 test('crew-core: the roles /plan and /build delegate to exist', async () => {
   const bundle = await loadBundle(path.join(root, 'crew-core'));
   const agents = new Set(bundle.agents.map((a) => a.name));
@@ -47,6 +60,8 @@ test('crew-core: the roles /plan and /build delegate to exist', async () => {
       assert.ok(agents.has(role.slice(1, -1)), `/${name} names ${role}`);
     }
   }
-  assert.match(commands.get('build'), /run-phase\.mjs red/);
-  assert.match(commands.get('build'), /maxReviewRounds/);
+  for (const step of ['check', 'next', 'start', 'red', 'green', 'review', 'brief', 'checks']) {
+    assert.match(commands.get('build'), new RegExp(`\`H ${step} P`), step);
+  }
+  assert.doesNotMatch(commands.get('build'), /`H (approve|intervene)/, 'agents never approve or intervene');
 });

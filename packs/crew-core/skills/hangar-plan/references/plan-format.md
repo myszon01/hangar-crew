@@ -3,29 +3,52 @@
 **Format id:** `hangar-plan/1` · **Document version:** 1.0 (2026-12-30) · **Status:** draft until the first
 Hangar Crew release
 
-This is the one plan and roadmap format used by Hangar Crew's `/plan` and `/build` commands and read by Agent
+This is the one plan and roadmap format used by Hangar Crew's `/plan` and `/build` commands and by Agent
 Hangar. A *plan* breaks a piece of work into tasks; a *roadmap* is a plan whose tasks point to other plans.
 There is no separate roadmap format.
 
-The key words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119. A *writer* creates or changes a plan
-(the `planner` role through `/plan`, a human, or a runner). A *runner* executes a plan: `/build` inside one
-agent session, or Agent Hangar's coordinator across sessions. A *reader* is anything that parses a plan.
+The key words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119.
 
-The reference checker is `check-plan.mjs` in the crew-core pack's `hangar-plan` skill
-(`packs/crew-core/skills/hangar-plan/scripts/check-plan.mjs`). Where this page and the checker disagree, this
-page is right and the checker has a bug.
+- A **writer** creates or changes a plan file: the `planner` role through `/plan`, or a person.
+- A **runner** executes an approved plan and is the only thing that writes its **run log**: `hangar.mjs`
+  (driven by `/build` inside one agent session) or Agent Hangar's coordinator.
+- A **person** approves plans and decides on escalated tasks. An agent never does either.
+- A **reader** is anything that parses a plan or a run log.
 
-## 1. The file
+There are two files per plan, so that what was approved never changes while it is built:
 
-A plan is one UTF-8 Markdown file. Writers SHOULD keep it at `.hangar/plans/<plan-id>.md` in the project it
-changes (everything under `.hangar/` is left out of the working-tree snapshots in [§7](#7-evidence)); readers
-MUST accept any path.
+| file | holds | written by |
+|------|-------|-----------|
+| `.hangar/plans/<plan-id>.md` | the plan: goal, tasks, write sets, tests ([§2](#2-the-plan-file)) | writers; the approval by a person |
+| `.hangar/runs/<plan-id>.jsonl` | the run log: every red, green, review, escalation and decision ([§7](#7-the-run-log)) | the runner only, append-only |
 
-The file MUST contain **exactly one** fenced code block whose info string is `json hangar-plan` (the language
-`json`, one space, the word `hangar-plan`). The block's content is the plan, a single JSON object (RFC 8259).
-Everything outside that block is free-form Markdown for people: context, evidence, risks, rollback, open
-questions. Readers MUST NOT take any meaning from it. The fence is three or more backticks, and the closing
-fence uses the same number.
+Task state (`pending`, `red`, `green`, …) is never stored. Every reader computes it from the run log with the
+rules in [§8](#8-task-state).
+
+The reference implementation is `hangar.mjs` in the crew-core pack's `hangar-plan` skill
+(`packs/crew-core/skills/hangar-plan/scripts/`). Where this page and the scripts disagree, this page is right
+and the scripts have a bug.
+
+## 1. Paths and the project root
+
+The **project root** is the top of the git work tree that contains the plan file. Every path in a plan and a
+run log is relative to it, uses `/` as the separator, and MUST NOT start with `/`, `./` or a drive letter, or
+contain a `..` segment or a `\`. Writers SHOULD keep plans in `.hangar/plans/`; readers MUST accept a plan
+anywhere in the work tree.
+
+A **glob** is a path that may contain `*` (any characters within one path segment), `**` (any number of whole
+segments, including none) and `?` (one character within a segment). Nothing else is special.
+
+## 2. The plan file
+
+A plan is one UTF-8 Markdown file with **exactly one** fenced code block whose info string is
+`json hangar-plan` (the language `json`, whitespace, the word `hangar-plan`). The block holds the plan, a
+single JSON object (RFC 8259). Fences are CommonMark fences: three or more backticks or tildes, indented by at
+most three spaces, closed by a fence of the same character that is at least as long. A block inside another,
+longer fence is part of that block's content (an example), not a plan.
+
+Everything outside the block is free-form Markdown for people: context, evidence, risks, rollback, open
+questions. Readers MUST NOT take any meaning from it, and writers MUST NOT repeat task data there.
 
 ````markdown
 # Add CSV export
@@ -33,215 +56,148 @@ fence uses the same number.
 Context, evidence and risks for the reviewer go here, in prose.
 
 ```json hangar-plan
-{
-  "format": "hangar-plan/1",
-  "id": "csv-export",
-  "title": "Add CSV export",
-  "status": "draft",
-  "revision": 1,
-  "goal": "Users can download the report table as CSV.",
-  "tasks": [ … ]
-}
+{ "format": "hangar-plan/1", "id": "csv-export", … }
 ```
 ````
 
-The JSON is the single source of truth. A writer MUST NOT repeat task data in the prose where it can drift.
-
-## 2. Plan object
+### 2.1 Plan object
 
 | field | type | required | meaning |
 |-------|------|----------|---------|
 | `format` | string | yes | Exactly `"hangar-plan/1"`. |
-| `id` | id | yes | Stable plan id. Never changes once the plan is approved. |
+| `id` | plan id | yes | Stable. Names the run log. Never changes once approved. |
 | `title` | string | yes | One line. |
-| `status` | enum | yes | See [§5](#5-plan-status). |
-| `revision` | integer ≥ 1 | yes | Starts at 1 and goes up by 1 on every replan ([§8](#8-replanning)). |
+| `status` | enum | yes | `draft`, `approved` or `abandoned` ([§6](#6-approval)). How far the build has got is in the run log. |
+| `revision` | integer ≥ 1 | yes | Starts at 1; goes up by 1 on every replan ([§10](#10-replanning)). |
 | `goal` | string | yes | The outcome, in one or two sentences. |
 | `nonGoals` | string[] | no | What is deliberately out of scope. |
-| `packs` | string[] | no | Packs whose roles the plan uses, e.g. `["crew-core", "typescript"]`. Default `["crew-core"]`. |
-| `decisions` | Decision[] | no | Choices and assumptions ([§2.1](#21-decision)). |
-| `checks` | Check[] | no | Commands run once all tasks are `done`, e.g. the full test suite or a linter ([§3.2](#32-check)). |
-| `limits` | Limits | no | [§2.2](#22-limits). |
-| `approval` | Approval | no | Set when `status` becomes `approved` ([§2.3](#23-approval)). |
-| `history` | HistoryEntry[] | no | One entry per revision after the first ([§8](#8-replanning)). |
-| `tasks` | Task[] | yes | At least one task, in the order a person should read them. Run order comes from `dependsOn`. |
+| `packs` | string[] | no | Packs whose roles the plan uses. MUST include `"crew-core"`. Default `["crew-core"]`. |
+| `decisions` | Decision[] | no | Choices and assumptions ([§2.2](#22-decision)). |
+| `checks` | Check[] | no | Commands run once every task is done or skipped, e.g. the whole test suite or a linter. Names MUST be unique. |
+| `limits` | Limits | no | [§2.3](#23-limits). |
+| `approval` | Approval | only when `approved` | [§6](#6-approval). |
+| `history` | HistoryEntry[] | no | One entry per earlier revision ([§10](#10-replanning)). |
+| `tasks` | Task[] | yes | At least one, in the order a person should read them. Run order comes from `dependsOn`. |
 
-An **id** is a string matching `^[a-z0-9]+(?:-[a-z0-9]+)*$` (kebab-case, at most 64 characters) for plans,
-and `^T[0-9]+$` for tasks (`T1`, `T2`, …). Task ids are unique within a plan and are never reused, even after
-a task is removed.
+A **plan id** matches `^[a-z0-9]+(?:-[a-z0-9]+)*$` and is at most 64 characters. A **timestamp** is an RFC 3339
+date-time with a UTC offset, e.g. `2026-12-30T10:15:00Z`.
 
-### 2.1 Decision
+### 2.2 Decision
 
 | field | type | required | meaning |
 |-------|------|----------|---------|
 | `id` | string `^D[0-9]+$` | yes | Unique within the plan. |
 | `text` | string | yes | The decision or assumption, stated so it can be checked. |
-| `status` | `"decided"` \| `"assumed"` \| `"open"` | yes | `open` means a person must answer before the plan can be approved. |
+| `status` | `"decided"` \| `"assumed"` \| `"open"` | yes | `open`: a person must answer before the plan can be approved. |
 | `by` | `"human"` \| `"planner"` | no | Who made it. |
 
-A plan with any `open` decision MUST NOT move to `approved`.
-
-### 2.2 Limits
+### 2.3 Limits
 
 | field | type | default | meaning |
 |-------|------|---------|---------|
-| `maxReviewRounds` | integer 1–3 | 3 | Review rounds per task before it escalates ([§6.3](#63-review)). |
-| `maxAttempts` | integer 1–5 | 3 | Tries the tester gets to prove red, and the owner gets to prove green, per round, before the task escalates. |
+| `maxReviewRounds` | integer 1–3 | 3 | Review rounds per task before it escalates. Only a person can add rounds, per task ([§9](#9-interventions)). |
+| `maxAttempts` | integer 1–5 | 3 | Runs the runner makes to prove red, and separately to prove green, in each round before the task escalates. A proven run, a review and an intervention start the count again. |
 
-A runner MUST NOT allow more than 3 review rounds per task, whatever the plan says.
-
-### 2.3 Approval
+## 3. Tasks
 
 | field | type | required | meaning |
 |-------|------|----------|---------|
-| `by` | string | yes | Who approved: a person's name or handle. Never an agent. |
-| `at` | timestamp | yes | When. |
-| `revision` | integer | yes | The `revision` that was approved. If it differs from the plan's `revision`, the plan is not approved. |
-
-A **timestamp** is an RFC 3339 date-time with a UTC offset, e.g. `2026-12-30T10:15:00Z`.
-
-## 3. Task object
-
-| field | type | required | meaning |
-|-------|------|----------|---------|
-| `id` | id | yes | `T<n>`. |
+| `id` | string `^T[0-9]+$` | yes | Unique within the plan; never reused, even after a task is removed. |
 | `title` | string | yes | One line, imperative ("Add the CSV serializer"). |
-| `kind` | enum | no | `"code"` (default), `"change"` or `"plan"` ([§3.1](#31-task-kinds)). |
-| `owner` | role | yes | The role that does the work: `developer`, or a language pack's developer role such as `typescript-developer`. For `kind: "plan"` the owner is `planner`. |
-| `tester` | role | no | Writes the failing tests. Default `tester`. Only for `kind: "code"`. |
-| `reviewer` | role | no | Reviews the change. Default `reviewer`. MUST differ from `owner` and `tester`. |
-| `description` | string | no | What to do and why, with enough context for a role that starts cold. |
-| `files` | path[] | `code`, `change` | Files and globs the task may change (its *write set*). The `tester` and `owner` MUST NOT change files outside it. Globs use `*` (one path segment), `**` (any depth) and `?`; paths are relative to the project root and use `/`. |
-| `dependsOn` | task id[] | no | Tasks that must be `done` first. MUST name tasks in the same plan, and the graph MUST have no cycles. |
-| `acceptance` | Acceptance[] | `code` | At least one for `kind: "code"` ([§3.3](#33-acceptance)). |
-| `test` | Check | `code`, `change` | The command that proves this task: red before the change, green after it. For `change`, only green applies. |
-| `plan` | path | `plan` | For `kind: "plan"`: path of the child plan, relative to this file. |
-| `status` | enum | yes | See [§4](#4-task-status). Writers create tasks as `pending`. |
-| `rounds` | integer 0–3 | no | Review rounds used so far. Default 0. Written by the runner only. |
-| `evidence` | Evidence[] | no | Append-only record of every phase run ([§7](#7-evidence)). Written by the runner only. |
+| `kind` | enum | no | `"code"` (default), `"change"` or `"plan"` ([§3.1](#31-kinds)). |
+| `owner` | role | yes | Does the work: a role that fills `owner` ([§5](#5-roles-and-packs)); `planner` for `kind: "plan"`. |
+| `tester` | role | no | Writes the failing tests (`kind: "code"`). Default `tester`. |
+| `reviewer` | role | no | Reviews the change (`code`, `change`). Default `reviewer`. |
+| `description` | string | no | What to do and why, so that a role starting cold can do it. |
+| `files` | glob[] | `code`, `change` | The owner's **write set**: the only files the owner may change. |
+| `testFiles` | glob[] | `code` | The tester's write set: the only files the tester may change, and files the owner MUST NOT change once red is proven. SHOULD NOT overlap `files`. |
+| `dependsOn` | task id[] | no | Tasks that must be done first. Same plan only; no cycles. |
+| `acceptance` | Acceptance[] | `code` | At least one for `kind: "code"`. |
+| `test` | Check | `code`, `change` | The command that proves the task: red before the change, green after it. |
+| `plan` | path | `plan` | The child plan's file. Plans MUST NOT include each other, directly or through other plans. |
+| `splitFrom` | task id | no | Set on tasks a replan created to replace a task a person split ([§9](#9-interventions)). |
 
-A **role** is the name of an agent from one of the plan's `packs`, matching `^[a-z0-9]+(?:-[a-z0-9]+)*$`.
+### 3.1 Kinds
 
-### 3.1 Task kinds
-
-- **`code`**: behaviour that a test can prove. Runs red → green → review ([§6](#6-the-build-loop)).
-- **`change`**: work no failing test can sensibly prove first (documentation, configuration, a rename). Skips
-  red; runs green (its `test` command exits 0) → review. A planner SHOULD prefer `code` and MUST say in the
-  task's `description` why a task is `change`.
-- **`plan`**: a roadmap item. The task is `done` when the child plan's `status` is `done`; the runner does not
-  run any phase for it. Two plans MUST NOT include each other, directly or through other plans.
+- **`code`**: behaviour a test can prove. Runs red → green → review ([§4](#4-the-build-loop)).
+- **`change`**: work no failing test can sensibly prove first (documentation, configuration). Skips red: its
+  `test` exits 0 once the change is made, then it is reviewed. The `description` MUST say why it is `change`.
+- **`plan`**: a roadmap item. Done when its child plan's run is done ([§8.3](#83-plan-tasks)).
 
 ### 3.2 Check
 
 | field | type | required | meaning |
 |-------|------|----------|---------|
-| `command` | string | yes | Run with `sh -c` (on Windows, the runner's equivalent shell) from `cwd`. MUST NOT need interactive input. |
-| `cwd` | path | no | Relative to the project root. Default `.`. |
-| `name` | string | no | Label for people and logs. |
-| `timeoutSeconds` | integer ≥ 1 | no | Default 600. A timeout counts as a failure to prove anything: neither red nor green. |
+| `command` | string | yes | One command line, run exactly as written ([§4.4](#44-running-a-command)). Non-interactive. |
+| `cwd` | path | no | Where to run it. Default: the project root. |
+| `name` | string | no | Label; required in effect for plan-level checks, whose results are keyed by it (default `checks[<index>]`). |
+| `timeoutSeconds` | integer ≥ 1 | no | Default 600. |
 
-The command SHOULD run only the tests that belong to the task (one file, one test name pattern), so red is
-not hidden by unrelated failures and green is quick to re-run.
+A task's command SHOULD run only that task's tests (one file or one name pattern), so red is not hidden by
+unrelated failures. It SHOULD work in both `sh` and `cmd.exe` (for example `npm test -- <file>` or
+`node --test <file>`) if the project is built on Windows.
 
 ### 3.3 Acceptance
 
 | field | type | required | meaning |
 |-------|------|----------|---------|
-| `id` | string `^T[0-9]+\.A[0-9]+$` | yes | E.g. `T3.A1`. |
-| `criterion` | string | yes | One observable behaviour, written so a test can check it ("Given an empty table, export returns only the header row"). |
-| `testRef` | string | no | Where the test lives once written: `path` or `path::test name`. The tester fills it in. |
+| `id` | string `^T[0-9]+\.A[0-9]+$` | yes | Starts with the task id, e.g. `T3.A1`. |
+| `criterion` | string | yes | One observable behaviour a test can check. |
 
-## 4. Task status
+## 4. The build loop
 
-| status | meaning | set by |
-|--------|---------|--------|
-| `pending` | Not started. | writer |
-| `red` | Failing tests exist and the test command was seen to fail. | runner |
-| `green` | The test command was seen to pass after the change. | runner |
-| `review` | Waiting for the reviewer's verdict. | runner |
-| `rework` | The reviewer asked for changes; the owner (or the tester, for test findings) is working on them. | runner |
-| `done` | Approved by the reviewer, with green evidence for the same tree that was reviewed. | runner |
-| `escalated` | Needs a person: review rounds used up, red or green could not be proven, or a role stopped and asked. | runner |
-| `skipped` | A person decided not to do it. | human |
+The runner builds one task at a time per checkout, in dependency order. A task is **ready** when its state is
+`pending` and every task in its `dependsOn` is `done`. Proof comes only from commands the runner runs itself
+and records in the run log; what a role says about its own work is never evidence.
 
-A task is **ready** when its status is `pending` and every task in `dependsOn` is `done`. Readiness is always
-computed, never stored.
+### 4.1 Start
 
-Allowed transitions (anything else is an error a runner MUST refuse):
+The runner records a `start` event with a **snapshot** ([§7.3](#73-snapshots)) of the working tree: the task's
+**base**. Everything the task changes is measured against it.
 
-```
-pending ──► red ──► green ──► review ──► done
-                      ▲          │
-                      │          ▼  changes, rounds < maxReviewRounds
-                      └──────  rework ──► red   (the tester changed the tests)
+### 4.2 Red (`kind: "code"` only)
 
-pending ──► green                change tasks skip red
-review  ──► escalated            changes, rounds = maxReviewRounds
-any status except done ──► escalated | skipped
-escalated ──► pending            by a person only; rounds go back to 0, evidence is kept
-```
+The tester writes tests for every acceptance item, changing only `testFiles`. The runner runs `test.command`
+and records a `red` event. **Red is proven** when all of these hold:
 
-## 5. Plan status
+1. the exit code is a number other than 0 and other than the codes that mean the command could not run at
+   all: 126 and 127 on POSIX, 9009 on Windows. A timeout is not red;
+2. at least one file matching `testFiles` changed since the reference tree (the base; in rework, the last
+   green tree);
+3. no other file changed since the reference tree.
 
-| status | meaning |
-|--------|---------|
-| `draft` | Being written or reviewed. Not runnable. |
-| `approved` | A person approved this `revision` (see `approval`). Runnable. |
-| `in-progress` | A runner has started at least one task. |
-| `done` | Every task is `done` or `skipped` and every plan-level `check` passed. |
-| `abandoned` | A person stopped it. Kept for history. |
+Otherwise the attempt counts. After `maxAttempts` unproven attempts the runner escalates the task
+(`red-unproven`, or `out-of-scope` if files outside `testFiles` changed).
 
-A runner MUST NOT start a task of a plan that is not `approved` or `in-progress`, and MUST NOT approve a plan
-itself. An approval is permission to build the approved scope, nothing more: not to publish, merge, push to a
-protected branch or change security settings.
+### 4.3 Green
 
-## 6. The build loop
+The owner changes the code, only in `files`, until the test passes. The runner runs `test.command` and records
+a `green` event. **Green is proven** when all of these hold:
 
-For each ready task, in dependency order, a runner does the following. One task at a time writes to a given
-checkout or worktree.
+1. the exit code is 0;
+2. every file changed since the base matches `files` or (for `code` tasks) `testFiles`;
+3. for `code` tasks, no file matching `testFiles` changed since the last proven red tree.
 
-### 6.1 Red (`kind: "code"` only)
+A change to the tests after red escalates at once (`tests-changed`): only the tester changes tests, in rework,
+and red is then proven again. Other failures count as attempts, up to `maxAttempts` (`green-unproven` or
+`out-of-scope`).
 
-1. The `tester` writes tests for every `acceptance` item, changing only files in the task's write set, and
-   fills in each `testRef`.
-2. The runner runs `test.command`. **Red is proven only by a non-zero exit code.** The runner records
-   evidence `{ "phase": "red", "exitCode": <n> }` and sets the task to `red`.
-3. If the command exits 0, or times out, the tests do not prove anything yet: the tester tries again with the
-   output, up to `maxAttempts` in all; after that the task is `escalated`.
+After a review that asked for changes, the first green run MUST carry the owner's **response**
+([§4.6](#46-response)), answering every `blocker` and `major` finding of that review.
 
-A tester's or model's statement that the tests fail is not evidence. A reviewer SHOULD also check that the
-tests fail for the right reason (an assertion, not a syntax error or a missing import of a file the task
-never creates).
+### 4.4 Running a command
 
-### 6.2 Green
+The runner passes the command string to the platform shell **once, as one argument**, and never splits,
+quotes or joins it again: `/bin/sh -c '<command>'` on POSIX and `cmd.exe /d /s /c "<command>"` on Windows
+(what Node.js does with `shell: true`). It runs it from `cwd` with no input, kills the whole process tree when
+`timeoutSeconds` runs out (and any process the command leaves behind when it exits), saves the combined output
+to a log file under `.hangar/runs/<plan-id>/`, and records the exact command string in the event.
 
-1. The `owner` changes the code, only in the write set, until `test.command` passes. The owner MUST NOT
-   weaken, skip or delete the tester's tests; if a test is wrong, it stops and says so (→ `escalated`).
-2. **Green is proven only by exit code 0, from a run made by the runner itself.** The owner's own run does not
-   count: Agent Hangar re-runs the command, and `/build` runs it from the orchestrating session rather than
-   trusting the developer's report. The runner records `{ "phase": "green", "exitCode": 0 }` with the tree
-   it ran against, and sets the task to `green`.
-3. A non-zero exit sends the output back to the owner, up to `maxAttempts` in all; after that the task is
-   `escalated`.
+### 4.5 Review
 
-### 6.3 Review
-
-1. The runner sets the task to `review` and gives the `reviewer` the task, its acceptance items, the diff
-   since the task started and the green evidence. The reviewer is independent: a different role, in a fresh
-   context, with read-only tools. It changes nothing.
-2. The reviewer returns a **verdict** ([§6.4](#64-verdict)). The runner increments `rounds` and records
-   `{ "phase": "review", "round": <n>, "verdict": … }`.
-3. `approve` → the task is `done`, provided the green evidence is for the same tree that was reviewed;
-   otherwise the runner re-runs green first.
-4. `changes` with `rounds < maxReviewRounds` → the task is `rework`: the owner gets the findings, and the
-   runner proves green again (→ `green`) before the next review. If a finding says a test is missing or
-   wrong, the tester changes the tests first and the runner proves red again for them (→ `red`).
-5. `changes` with `rounds = maxReviewRounds` → the task is `escalated` to a person with the open findings.
-   Agent Hangar shows it in the attention inbox.
-
-### 6.4 Verdict
-
-A reviewer ends its reply with exactly one fenced block whose info string is `json hangar-verdict`:
+The reviewer gets the task, the diff from the base to the green tree, the red and green logs and, from round 2
+on, the owner's response. It is a different role in a fresh context, with read-only tools, and it changes
+nothing. It ends its reply with one block whose info string is `json hangar-verdict`:
 
 ```json hangar-verdict
 {
@@ -252,9 +208,9 @@ A reviewer ends its reply with exactly one fenced block whose info string is `js
       "severity": "blocker",
       "file": "src/export/csv.ts",
       "line": 42,
-      "acceptance": "T3.A1",
+      "acceptance": "T1.A2",
       "issue": "Returns an empty string when rows is empty.",
-      "evidence": "csv.ts:42 returns early before writing the header.",
+      "evidence": "csv.ts:42 returns before writing the header.",
       "fix": "Write the header before the early return."
     }
   ]
@@ -263,59 +219,234 @@ A reviewer ends its reply with exactly one fenced block whose info string is `js
 
 | field | type | required | meaning |
 |-------|------|----------|---------|
-| `verdict` | `"approve"` \| `"changes"` | yes | `changes` if and only if there is at least one `blocker` or `major` finding. |
+| `verdict` | `"approve"` \| `"changes"` | yes | `changes` if and only if at least one finding is `blocker` or `major`. |
 | `summary` | string | yes | One or two sentences. |
-| `findings` | Finding[] | yes | May be empty for `approve`. |
+| `findings` | Finding[] | yes | May be empty. |
 
-A finding has `severity` (`blocker`, `major`, `minor` or `nit`), `issue` and `evidence` (required), and
-`file`, `line`, `acceptance` and `fix` (optional). `minor` and `nit` findings never block a task.
+A **finding** has `severity` (`blocker`, `major`, `minor` or `nit`), `issue` and `evidence` (required), and
+`file`, `line`, `acceptance` and `fix` (optional). `minor` and `nit` never block. The runner gives each finding
+an `id`, `<task>.R<round>.F<n>` (e.g. `T1.R2.F1`), when it records the review.
 
-### 6.5 After the last task
+The runner records the review only if the working tree is still the green tree: a change after green needs a
+new green run first. The review event carries that `tree`. Then:
 
-When every task is `done` or `skipped`, the runner runs each plan-level `check`. If all exit 0, the plan is
-`done`. If one fails, the plan stays `in-progress` and the runner escalates with the failing output; it MUST
-NOT mark tasks as not done.
+- `approve` → `done`.
+- `changes` with rounds left → `rework`: findings about the tests go to the tester first (red is proven again
+  for the changed tests), then the owner fixes the rest and answers every blocking finding (back to green).
+- `changes` in the last allowed round → the runner escalates (`rounds-exhausted`).
 
-## 7. Evidence
+### 4.6 Response
 
-`evidence` is append-only: a runner adds entries and never edits or removes one.
+The owner ends its rework reply with one block whose info string is `json hangar-response`:
+
+```json hangar-response
+{
+  "responses": [
+    { "finding": "T1.R1.F1", "action": "fixed", "note": "Header written before the early return." },
+    { "finding": "T1.R1.F2", "action": "disputed", "note": "Not reachable.", "evidence": "csv.ts:10 rejects empty input first." }
+  ]
+}
+```
+
+Every `blocker` and `major` finding of the last review needs exactly one entry; `action` is `fixed` or
+`disputed`, `note` is required and `evidence` is required for `disputed`. The reviewer of the next round sees
+the responses and decides.
+
+### 4.7 Plan-level checks
+
+When every task is `done` or `skipped`, the runner runs each plan-level check and records a `check` event.
+The run is **done** when the latest `check` event of every check passed (exit 0) and was recorded after the
+last task event. A failing check needs a person: the plan stays in `checks` until it passes.
+
+## 5. Roles and packs
+
+A **role** is an agent of a pack, named `^[a-z0-9]+(?:-[a-z0-9]+)*$`. crew-core's roles have bare names; every
+other pack's roles are named `<pack>-<role>`, e.g. `typescript-developer`. Bare names are reserved for
+crew-core.
+
+Each role **fills** one slot: `planner`, `tester`, `owner` or `reviewer`. A task's `owner` MUST be a role that
+fills `owner` (`planner` for `kind: "plan"`), its `tester` one that fills `tester`, and its `reviewer` one that
+fills `reviewer`. Packs declare their roles in their agentic-bundle `bundle.json`:
+
+```json
+{
+  "name": "typescript",
+  "keywords": ["hangar-pack"],
+  "hangar": {
+    "requires": ["crew-core"],
+    "roles": [
+      { "name": "typescript-developer", "fills": "owner", "languages": ["typescript", "javascript"] },
+      { "name": "typescript-tester", "fills": "tester", "languages": ["typescript", "javascript"] }
+    ]
+  }
+}
+```
+
+crew-core's roles are `planner` (planner), `tester` (tester), `developer` (owner) and `reviewer` (reviewer).
+A checker MUST reject a role that a pack it knows does not declare, and SHOULD warn about a role of a pack
+whose manifest it was not given (`hangar.mjs check --pack <dir>`).
+
+## 6. Approval
+
+A plan is runnable only while `status` is `approved` and its `approval` is valid:
+
+| field | type | meaning |
+|-------|------|---------|
+| `by` | string | The person who approved: a name or handle. Never an agent. |
+| `at` | timestamp | When. |
+| `revision` | integer | MUST equal the plan's `revision`. |
+| `digest` | string | `sha256:<hex>` of the plan's canonical JSON without `status` and `approval`. |
+
+**Canonical JSON** is the JSON text with object keys sorted by UTF-16 code unit order, no whitespace, and
+strings and numbers as `JSON.stringify` writes them. The digest makes any edit after approval visible: a runner
+MUST refuse to run a plan whose digest does not match, and every run-log event records the digest it ran
+under.
+
+Approval belongs to a person. Agent Hangar records it from its own interface; outside Hangar the person runs
+`hangar.mjs approve <plan> --by <name>` in a terminal (it refuses to run without an interactive terminal). A
+plan with an `open` decision MUST NOT be approved. An approval is permission to build the approved scope,
+nothing more: not to commit, push, merge, publish or change security settings.
+
+## 7. The run log
+
+`.hangar/runs/<plan-id>.jsonl` holds one JSON object per line (JSON Lines), appended by the runner and never
+edited. Readers MUST refuse a log whose `seq` or `prev` chain is broken.
+
+### 7.1 Common fields
+
+| field | meaning |
+|-------|---------|
+| `v` | `1`. |
+| `seq` | 1 for the first line, then +1 per line. |
+| `at` | Timestamp. |
+| `type` | One of the types in [§7.2](#72-event-types). |
+| `by` | `runner`, `reviewer`, or the person's name for `intervene`. |
+| `task` | The task id (absent on `check`). |
+| `taskDigest` | `sha256` of the task's canonical JSON when the event was recorded. |
+| `revision`, `digest` | The plan revision and approval digest the event was recorded under. |
+| `prev` | `sha256:<hex>` of the previous line's exact text; `null` on the first line. |
+
+The chain makes edits to earlier lines evident. It is not a security boundary: anything that can write the
+file can write a consistent one. Hooks and Agent Hangar watch this one file to follow a build.
+
+### 7.2 Event types
+
+| type | fields | meaning |
+|------|--------|---------|
+| `start` | `tree`, `assignees`?, `worktree`? | The task started. `tree` is the base (`null` for plan tasks). `assignees` maps `tester`/`owner`/`reviewer` to `{ agent, model? }`; `worktree` is `{ path, branch?, base }` when the runner gave the task its own worktree. |
+| `red`, `green` | `attempt`, `tree`, `command`, `cwd`, `exitCode`, `timedOut`, `durationMs`, `log`, `changed`, `outOfScope`, `proven`, `summary`? | One test run. `tree` is the snapshot just before the run. `red` adds `testFilesChanged`; `green` adds `testsChanged` and, after a review, `response`. `exitCode` is `null` on a timeout or when the command could not start. |
+| `review` | `round`, `tree`, `verdict` | The verdict, with finding ids. |
+| `escalate` | `reason`, `summary`, `question`? | The task needs a person. `reason` is one of `rounds-exhausted`, `red-unproven`, `green-unproven`, `out-of-scope`, `tests-changed`, `role-stopped`, `check-failed`, `child-unapproved`. `question` is what the person is asked to decide. |
+| `intervene` | `intervention` | A person's decision on an escalated task ([§9](#9-interventions)). |
+| `child` | `plan`, `childDigest`, `run` | A plan task settled from its child plan. |
+| `check` | `name`, `tree`, `command`, `cwd`, `exitCode`, `timedOut`, `durationMs`, `log`, `proven`, `reason`? | A plan-level check. |
+
+### 7.3 Snapshots
+
+A **snapshot** is the git tree id of the whole working tree: tracked and untracked files, with `.gitignore`
+respected and `.hangar/` and the plan file left out (so the runner's own writes never change it). It is
+computed through a temporary index and changes nothing in the repository. Two snapshots are equal exactly when
+the code is the same. `changed` lists are `git diff --name-only` between two snapshots, as UTF-8 paths.
+
+Hangar Crew's `/build` runs tasks in the user's checkout, one at a time. Agent Hangar MAY give each task its
+own git worktree and branch; it then records it in `start.worktree`, and snapshots are taken in that worktree.
+
+## 8. Task state
+
+### 8.1 States
+
+| state | meaning |
+|-------|---------|
+| `pending` | Not started, or sent back to the start by a person. |
+| `started` | The tester (or, for `change` tasks, the owner) is working. |
+| `red` | Failing tests exist and the runner saw them fail. |
+| `green` | The runner saw the test pass on this tree; waiting for review. |
+| `rework` | The reviewer or a person asked for changes. |
+| `done` | Approved by the reviewer for the green tree, or accepted by a person. |
+| `escalated` | Waiting for a person. |
+| `skipped` | A person decided not to do it, or split it into other tasks. |
+
+### 8.2 Transitions
+
+A reader computes each task's state by replaying the run log from `pending`. An event the table does not allow
+is a **problem**: readers report it and ignore the event. (Agent Hangar shows problems; `hangar.mjs check`
+fails on them.)
+
+| from | event | to |
+|------|-------|----|
+| `pending` | `start` | `started` |
+| `started`, `rework` | `red` proven | `red` |
+| `red`, `rework`, `green`; `started` (change tasks only) | `green` proven | `green` |
+| `green` | `review` approve (same tree as the last proven green) | `done` |
+| `green` | `review` changes, rounds left | `rework` |
+| `green` | `review` changes, last round | (must be followed by `escalate`) |
+| any but `done`, `skipped`, `escalated` | `escalate` | `escalated` |
+| `escalated` | `intervene` | see [§9](#9-interventions) |
+| `started` (plan tasks) | `child` with `run: "done"` | `done` |
+
+Unproven `red` and `green` events change no state; they count attempts. **Rounds** are the number of `review`
+events for the task and never go down. The rounds allowed are `maxReviewRounds` plus every `grantRounds` a
+person gave the task.
+
+If a replan changes a task that is not done (its `taskDigest` differs from the latest event's), the task
+starts again from `pending`; its earlier events stay in the log. A replan MUST NOT change a task that is done.
+
+### 8.3 Plan tasks
+
+A `kind: "plan"` task is started and settled by the runner: when its child plan is approved and the child's run
+is done, the runner records `start` and `child` and the task is `done`. A child plan that is not approved
+escalates the task (`child-unapproved`).
+
+### 8.4 The run's status
+
+| status | when |
+|--------|------|
+| `not-started` | Every task is `pending`. |
+| `in-progress` | Some task is active or ready. |
+| `blocked` | Nothing is active or ready, and not everything is finished: something is escalated or waits on an escalated task. |
+| `checks` | Every task is `done` or `skipped`; the plan-level checks have not all passed since. |
+| `done` | Every task is `done` or `skipped` and every check passed after the last task event. |
+
+## 9. Interventions
+
+When a task is escalated, a person decides what happens next. Agent Hangar offers these as its Decide screen;
+outside Hangar the person runs `hangar.mjs intervene` in a terminal. The runner records one `intervene` event:
 
 | field | type | required | meaning |
 |-------|------|----------|---------|
-| `phase` | `"red"` \| `"green"` \| `"review"` \| `"check"` \| `"escalation"` | yes | |
-| `at` | timestamp | yes | When the run finished. |
-| `by` | string | yes | Who ran it: `hangar`, `build` (the `/build` session) or a role name. |
-| `command` | string | red, green, check | The exact command run. |
-| `exitCode` | integer | red, green, check | `null` if it timed out or could not start. |
-| `tree` | string | no | The git tree id of the whole working tree (tracked and untracked files, `.gitignore` respected, `.hangar/` left out so that writing the plan does not change it) just before the run, as `worktree.mjs snapshot` prints it. Two runs with the same `tree` ran against the same code. |
-| `round` | integer | review | 1-based. |
-| `verdict` | Verdict | review | The reviewer's verdict object ([§6.4](#64-verdict)). |
-| `summary` | string | no | A short note, e.g. the failing test names, or why a task escalated. |
-| `log` | path | no | Where the full output was saved. |
+| `id` | string | yes | `<task>.I<n>`, numbered per task. |
+| `at`, `by` | timestamp, string | yes | When, and who (a person). |
+| `action` | enum | yes | See below. |
+| `note` | string | no | Guidance; given to every role that works on the task afterwards. |
+| `overrides` | finding id[] | no | Findings the person sets aside (with `accept-owner` or `guidance`). |
+| `grantRounds` | integer 0–3 | no | Extra review rounds for this task. |
+| `reassign` | object | `reassign` | `{ "<tester\|owner\|reviewer>": { "agent": "…", "model": "…" } }`. |
+| `splitInto` | task id[] | `split` | Tasks of a newer revision whose `splitFrom` is this task. |
 
-## 8. Replanning
+| action | to | meaning |
+|--------|----|---------|
+| `accept-owner` | `done` | Accept the owner's last green change despite the open findings. Needs a proven green. |
+| `side-with-reviewer` | `rework`* | The findings stand; the owner tries again. Needs a round left (grant one). |
+| `guidance` | `rework`* | Try again with the person's `note`. Needs a round left if the task was reviewed. |
+| `reassign` | `rework`* | Another agent or model takes a role. Needs a round left if the task was reviewed. |
+| `split` | `skipped` | Replaced by the `splitInto` tasks, which a replan added first. |
+| `skip` | `skipped` | Not done. Tasks that depend on it stay blocked until a replan removes the dependency. |
+| `retry` | `pending` | Start the task again from the base. Rounds stay as they are. |
+
+\* `started` instead when there is nothing to rework yet: a `code` task with no proven red, or a `change`
+task with no proven green. Every intervention resets the attempt counts.
+
+## 10. Replanning
 
 Accepted scope is never rewritten silently. To change an approved plan, a writer:
 
 1. increments `revision`, sets `status` to `draft` and removes `approval`;
-2. adds a `history` entry `{ "revision": <old>, "at": <timestamp>, "by": <who>, "changes": "<what changed and why>" }`;
-3. keeps `done` tasks, their ids and their evidence as they are, and marks removed tasks `skipped` instead of
-   deleting them.
+2. adds a `history` entry `{ "revision": <old>, "at": <timestamp>, "by": <who>, "changes": "<what and why>" }`;
+3. keeps task ids, keeps done tasks unchanged, and gives new tasks new ids.
 
-The plan then needs a new approval for the new revision.
+The plan then needs a new approval. The run log continues across revisions.
 
-## 9. Compatibility and versioning
-
-- `format` names the major version. A reader MUST refuse a plan whose `format` it does not know.
-- Within `hangar-plan/1`, changes are additive only: new optional fields or new optional enum values come
-  with a new document version (1.1, 1.2, …) and a changelog entry below. A reader MUST ignore fields it does
-  not know; the reference checker warns about them so typos are noticed.
-- Anything else (renaming or removing a field, a new required field, a changed meaning) is a new format,
-  `hangar-plan/2`, and readers SHOULD support both for at least one Hangar Crew minor release.
-- Extensions by other tools go in fields whose name starts with `x-` (e.g. `"x-hangar": { … }`), on the plan
-  or on a task. The checker does not warn about them.
-
-## 10. Complete example
+## 11. Complete example
 
 ````markdown
 # Add CSV export
@@ -328,7 +459,7 @@ Rollback: revert the branch; nothing is migrated.
   "format": "hangar-plan/1",
   "id": "csv-export",
   "title": "Add CSV export to the report page",
-  "status": "approved",
+  "status": "draft",
   "revision": 1,
   "goal": "Users can download the report table as RFC 4180 CSV.",
   "nonGoals": ["Excel export", "Streaming very large reports"],
@@ -337,31 +468,30 @@ Rollback: revert the branch; nothing is migrated.
     { "id": "D1", "text": "Use a hand-written serializer; no new dependency.", "status": "decided", "by": "human" }
   ],
   "checks": [{ "name": "all tests", "command": "npm test" }],
-  "approval": { "by": "piotr", "at": "2026-12-30T10:00:00Z", "revision": 1 },
   "tasks": [
     {
       "id": "T1",
       "title": "Add the CSV serializer",
       "owner": "typescript-developer",
-      "files": ["src/export/csv.ts", "src/export/csv.test.ts"],
+      "files": ["src/export/csv.ts"],
+      "testFiles": ["src/export/csv.test.ts"],
       "acceptance": [
         { "id": "T1.A1", "criterion": "Fields containing commas, quotes or newlines are quoted, with quotes doubled." },
         { "id": "T1.A2", "criterion": "An empty table produces only the header row." }
       ],
-      "test": { "command": "npx vitest run src/export/csv.test.ts" },
-      "status": "pending"
+      "test": { "command": "npx vitest run src/export/csv.test.ts" }
     },
     {
       "id": "T2",
       "title": "Add the Download CSV button",
       "owner": "typescript-developer",
       "dependsOn": ["T1"],
-      "files": ["src/report/**"],
+      "files": ["src/report/table.ts", "src/report/download.ts"],
+      "testFiles": ["src/report/download.test.ts"],
       "acceptance": [
         { "id": "T2.A1", "criterion": "Clicking Download CSV saves report-<date>.csv with the visible rows." }
       ],
-      "test": { "command": "npx vitest run src/report/download.test.ts" },
-      "status": "pending"
+      "test": { "command": "npx vitest run src/report/download.test.ts" }
     },
     {
       "id": "T3",
@@ -371,13 +501,23 @@ Rollback: revert the branch; nothing is migrated.
       "description": "README only; no behaviour to test.",
       "dependsOn": ["T2"],
       "files": ["README.md"],
-      "test": { "command": "npx markdownlint-cli2 README.md" },
-      "status": "pending"
+      "test": { "command": "npx markdownlint-cli2 README.md" }
     }
   ]
 }
 ```
 ````
+
+## 12. Compatibility and versioning
+
+- `format` names the major version. A reader MUST refuse a plan whose `format` it does not know, and a run-log
+  event whose `v` it does not know.
+- Within `hangar-plan/1`, changes are additive: new optional fields, event types or enum values come with a new
+  document version (1.1, …) and a changelog entry. Readers MUST ignore plan fields they do not know (the
+  reference checker warns, so typos are noticed) and MUST report unknown event types as problems.
+- Anything else (renaming or removing a field, a new required field, a changed meaning) is a new format,
+  `hangar-plan/2`.
+- Other tools put their own data in fields whose names start with `x-`, on the plan or on a task.
 
 ## Changelog
 
