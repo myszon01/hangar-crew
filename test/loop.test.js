@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { readFileSync, rmSync } from 'node:fs';
+import { readFileSync, rmSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { approvalSummary } from '../packs/crew-core/skills/hangar-plan/scripts/hangar.mjs';
@@ -239,7 +240,9 @@ test('files the test run writes are reported and left out; replies saved under .
   let r = hangar(dir, 'green', PLAN, 'T1');
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stderr, /the run wrote report\.txt: .*add them to \.gitignore/);
-  assert.doesNotMatch(hangar(dir, 'brief', PLAN, 'T1', '--role', 'reviewer').stdout, /\+\+\+ b\/report\.txt/);
+  const [main, output] = hangar(dir, 'brief', PLAN, 'T1', '--role', 'reviewer').stdout.split('## Files the test runs wrote');
+  assert.doesNotMatch(main, /\+\+\+ b\/report\.txt/, 'not in the task diff');
+  assert.match(output, /\+\+\+ b\/report\.txt/, 'but shown to the reviewer, with its content');
   // A reply saved in the checkout changes the tree; the refusal says where replies go.
   write('v.md', CHANGES);
   r = hangar(dir, 'review', PLAN, 'T1', 'v.md');
@@ -300,4 +303,57 @@ test('the approval prompt lists every command the runner will execute; next says
   const out = hangar(r.dir, 'next', PLAN);
   assert.equal(out.stdout, '');
   assert.match(out.stderr, /no task runs until a person approves it/);
+});
+
+test('code that rewrites its own tests during a run is caught, and the rewritten test is never left out', () => {
+  const { dir, write } = setup();
+  hangar(dir, 'start', PLAN, 'T1');
+  write('test/greet.test.mjs', GREET_TEST);
+  assert.equal(hangar(dir, 'red', PLAN, 'T1').status, 0);
+  // The developer's code replaces the test with an empty one when it is imported.
+  write('src/greet.mjs', `import { writeFileSync } from 'node:fs';
+writeFileSync(new URL('../test/greet.test.mjs', import.meta.url), "import { test } from 'node:test';\\ntest('nothing', () => {});\\n");
+export const greet = (n) => \`Hello, \${n}!\`;
+`);
+  let r = hangar(dir, 'green', PLAN, 'T1');
+  assert.equal(r.status, 3, r.stderr);
+  assert.match(r.stderr, /tests-changed.*test\/greet\.test\.mjs/);
+  assert.deepEqual(events(dir).at(-2).wrote, ['test/greet.test.mjs']);
+  // Even after a person lets it go on, the weakened test still counts as a change to the tests.
+  const plan = approved(demoPlan());
+  appendEvent(path.join(dir, '.hangar/runs/greeting.jsonl'), { type: 'intervene', by: 'founder', task: 'T1', taskDigest: taskDigest(plan.tasks[0]),
+    revision: 1, digest: plan.approval.digest, intervention: { id: 'T1.I1', at: '2026-12-30T10:00:00Z', by: 'founder', action: 'guidance', note: 'Do not touch tests.' } });
+  write('src/greet.mjs', "export const greet = (n) => `Hello, ${n}!`;\n");
+  r = hangar(dir, 'green', PLAN, 'T1');
+  assert.equal(r.status, 3, r.stderr);
+  assert.match(r.stderr, /the tests changed after red: test\/greet\.test\.mjs/);
+});
+
+test('a run that writes outside the write set over a file that already existed is out of scope', () => {
+  const plan = demoPlan();
+  plan.tasks[0].test.command = 'node -e "require(\'fs\').writeFileSync(\'README.md\', \'rewritten\')" && node --test test/greet.test.mjs';
+  const { dir, write } = setup(plan);
+  toGreen(dir, write);
+  const r = hangar(dir, 'green', PLAN, 'T1');
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /outside the write set changed: README\.md/);
+});
+
+test('snapshots stay pinned through git gc while the plan runs, and are released when it is done', () => {
+  const { dir, git, write } = setup();
+  toGreen(dir, write);
+  assert.equal(hangar(dir, 'green', PLAN, 'T1').status, 0);
+  git('gc', '-q', '--prune=now');
+  const r = hangar(dir, 'brief', PLAN, 'T1', '--role', 'reviewer');
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /\+export const greet/);
+  assert.notEqual(git('for-each-ref', 'refs/hangar/greeting/'), '');
+});
+
+test('check warns about a link that leads outside the project', { skip: process.platform === 'win32' && 'symlinks need privileges on Windows' }, () => {
+  const { dir } = setup();
+  symlinkSync(tmpdir(), path.join(dir, 'outside'));
+  const r = hangar(dir, 'check', PLAN);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /outside is a link that leads outside the project/);
 });

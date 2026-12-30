@@ -15,7 +15,9 @@ import {
   ACTIONS, BLOCKING, REASONS, appendEvent, checkOverrides, checkResponse, checkVerdict, numberFindings, readEvents, readyTasks,
   reduce, runDir, runLogPath, runStatus,
 } from './runlog.mjs';
-import { changedFiles, diff, inside, outside, projectRoot, relToRoot, snapshot } from './worktree.mjs';
+import {
+  changedFiles, diff, inside, matches, outside, outsideLinks, pinTree, projectRoot, relToRoot, snapshot, treeFiles, unpinPlan,
+} from './worktree.mjs';
 
 const HELP = `hangar.mjs — check and run Hangar plans (hangar-plan/1)
 
@@ -84,9 +86,7 @@ function load(planFile, opts = {}) {
   const events = readEvents(log);
   const state = reduce(plan, events);
   const exclude = planRel.startsWith('.hangar/') ? [] : [planRel];
-  // Files the plan's own test and check runs wrote (reports, caches): they are no one's change.
-  const runWrote = [...new Set(events.flatMap((e) => e.wrote ?? []))];
-  return { plan, warnings, root, planFile, planRel, log, events, state, runWrote, snap: () => snapshot(root, { exclude }) };
+  return { plan, warnings, root, planFile, planRel, log, events, state, snap: () => snapshot(root, { exclude }) };
 }
 
 function forRun(ctx, taskId) {
@@ -97,7 +97,9 @@ function forRun(ctx, taskId) {
 }
 
 function record(ctx, task, event) {
-  return appendEvent(ctx.log, { ...event, task: task.id, taskDigest: taskDigest(task), revision: ctx.plan.revision, digest: ctx.plan.approval.digest });
+  const full = appendEvent(ctx.log, { ...event, task: task.id, taskDigest: taskDigest(task), revision: ctx.plan.revision, digest: ctx.plan.approval.digest });
+  if (full.tree) pinTree(ctx.root, ctx.plan.id, String(full.seq), full.tree);
+  return full;
 }
 
 function escalate(ctx, task, reason, summary, question) {
@@ -125,8 +127,28 @@ async function runAndWatch(ctx, command, { cwd = '.', timeoutSeconds = 600, log 
 const runTest = (ctx, task, phase) => runAndWatch(ctx, task.test.command,
   { cwd: task.test.cwd, timeoutSeconds: task.test.timeoutSeconds ?? 600, log: logFile(ctx, task, phase) });
 
-/** Changed files that count: not those a test or check run wrote. */
-const changedByRoles = (ctx, from, to) => changedFiles(ctx.root, from, to).filter((f) => !ctx.runWrote.includes(f));
+/**
+ * Run output of a task: files its own runs (since it last started) wrote that did not exist before the plan's
+ * first task started, and that are in neither its files nor its testFiles. Only these are left out of the
+ * scope checks; a run that rewrites a test, a source file or anything that was already there is a change like
+ * any other.
+ */
+function runOutput(ctx, task) {
+  const starts = ctx.events.filter((e) => e.type === 'start' && e.task === task.id);
+  const since = starts.at(-1)?.seq ?? Infinity;
+  const wrote = ctx.events.filter((e) => e.task === task.id && e.seq > since).flatMap((e) => e.wrote ?? []);
+  if (!wrote.length) return [];
+  const first = ctx.events.find((e) => e.type === 'start' && e.tree)?.tree;
+  const existed = new Set(first ? treeFiles(ctx.root, first) : []);
+  const own = [...task.files, ...(task.testFiles ?? [])];
+  return [...new Set(wrote)].filter((f) => !existed.has(f) && !matches(f, own)).sort();
+}
+
+/** Changed files that count: all but the task's run output. */
+const changedByRoles = (ctx, task, from, to) => {
+  const output = runOutput(ctx, task);
+  return changedFiles(ctx.root, from, to).filter((f) => !output.includes(f));
+};
 
 // ---------------------------------------------------------------- commands
 
@@ -136,6 +158,8 @@ const commands = {
   check({ pos: [file], opts }) {
     const ctx = load(file, opts);
     ctx.warnings.forEach((w) => note(`warning: ${w}`));
+    for (const link of outsideLinks(ctx.root)) note(`warning: ${link} is a link that leads outside the project: changes made through it are not seen`);
+    if (ctx.events.partial) note('warning: the run log ends in an unfinished line (a stopped run); the next step drops it');
     const errors = [...ctx.state.problems];
     for (const t of ctx.plan.tasks) {
       const s = ctx.state.tasks.get(t.id);
@@ -190,7 +214,7 @@ const commands = {
     const ctx = load(file, opts);
     const s = ctx.state.tasks.get(id);
     if (!s?.base) throw new Usage(`task "${id}" has not started`);
-    process.stdout.write(diff(ctx.root, s.base, ctx.snap(), { exclude: ctx.runWrote }));
+    process.stdout.write(diff(ctx.root, s.base, ctx.snap()));
     return 0;
   },
 
@@ -229,17 +253,20 @@ const commands = {
     if (!['started', 'rework'].includes(s.status)) throw new Usage(`${id} is ${s.status}; red runs after start, or in rework`);
     const ref = (s.status === 'rework' && (s.greenTree ?? s.redTree)) || s.base;
     const { tree, run } = await runTest(ctx, task, 'red');
-    const changed = changedByRoles(ctx, ref, tree);
+    const changed = changedByRoles(ctx, task, ref, tree);
     const outOfScope = outside(changed, task.testFiles);
     const testFilesChanged = inside(changed, task.testFiles).length > 0;
+    const runWroteTests = inside(run.wrote, task.testFiles);
     const exit = run.exitCode;
     const notRun = couldNotRun(run);
     const failed = Number.isInteger(exit) && exit !== 0 && !notRun;
     // In rework the tester answers review findings, and a test for behaviour that already works passes at
     // once: there red is the tests changing, and nothing else, whatever the exit code.
-    const reworkTests = s.status === 'rework' && Number.isInteger(exit) && !notRun && testFilesChanged && outOfScope.length === 0;
-    const proven = (failed && testFilesChanged && outOfScope.length === 0) || reworkTests;
+    const clean = testFilesChanged && outOfScope.length === 0 && runWroteTests.length === 0;
+    const reworkTests = s.status === 'rework' && Number.isInteger(exit) && !notRun && clean;
+    const proven = (failed && clean) || reworkTests;
     const why = proven ? undefined
+      : runWroteTests.length ? `the test run itself rewrote ${runWroteTests.join(', ')}`
       : outOfScope.length ? `files outside testFiles changed: ${outOfScope.join(', ')}`
         : !testFilesChanged ? 'no file in testFiles changed: there are no new tests'
           : run.timedOut ? 'the command timed out' : notRun ? `${run.notFound ? run.error : `exit code ${exit}`}: the command could not run` : 'the command passed';
@@ -270,10 +297,13 @@ const commands = {
       response = block.value;
     }
     const { tree, run } = await runTest(ctx, task, 'green');
-    const changed = changedByRoles(ctx, s.base, tree);
+    const changed = changedByRoles(ctx, task, s.base, tree);
     const allowed = kind === 'code' ? [...task.files, ...task.testFiles] : task.files;
     const outOfScope = outside(changed, allowed);
-    const testsChanged = kind === 'code' ? inside(changedByRoles(ctx, s.redTree, tree), task.testFiles) : [];
+    // Tests changed since red, by a role or by the run itself (code that rewrites its own tests).
+    const testsChanged = kind === 'code'
+      ? [...new Set([...inside(changedByRoles(ctx, task, s.redTree, tree), task.testFiles), ...inside(run.wrote, task.testFiles)])]
+      : [];
     const proven = run.exitCode === 0 && outOfScope.length === 0 && testsChanged.length === 0;
     const why = proven ? undefined
       : testsChanged.length ? `the tests changed after red: ${testsChanged.join(', ')}`
@@ -295,7 +325,7 @@ const commands = {
     if (kind === 'plan') throw new Usage(`${id} is a plan task; use child`);
     if (s.status !== 'green') throw new Usage(`${id} is ${s.status}; a review needs green first`);
     if (!reply) throw new Usage('give the reviewer\'s reply file, or - for stdin');
-    const since = changedByRoles(ctx, s.greenTree, ctx.snap());
+    const since = changedByRoles(ctx, task, s.greenTree, ctx.snap());
     if (since.length) throw new Usage(`files changed since green (${since.join(', ')}); run green again before the review. Keep replies out of the checkout: pass them on stdin (-) or save them under .hangar/`);
     const tree = s.greenTree;
     const block = extractBlock(readInput(reply), 'hangar-verdict');
@@ -359,11 +389,14 @@ const commands = {
       const { tree, run } = await runAndWatch(ctx, c.command, { cwd: c.cwd ?? '.', timeoutSeconds: c.timeoutSeconds ?? 600, log });
       const proven = run.exitCode === 0;
       if (!proven) failed++;
-      appendEvent(ctx.log, { type: 'check', by: 'runner', revision: ctx.plan.revision, digest: ctx.plan.approval.digest, name,
+      const full = appendEvent(ctx.log, { type: 'check', by: 'runner', revision: ctx.plan.revision, digest: ctx.plan.approval.digest, name,
         ...run, tree, proven, ...(!proven && { reason: 'check-failed' }) });
+      pinTree(ctx.root, ctx.plan.id, String(full.seq), tree);
       note(`check ${name}: ${proven ? 'passed' : `FAILED (exit code ${run.exitCode ?? 'none'})`}`);
     }
-    return failed ? 1 : 0;
+    if (failed) return 1;
+    note(`${ctx.plan.id} is done; released ${unpinPlan(ctx.root, ctx.plan.id)} pinned snapshot(s)`);
+    return 0;
   },
 
   async approve({ pos: [file], opts }) {
@@ -495,8 +528,16 @@ function brief(ctx, task, s, role) {
     if (red) parts.push(`\n## Red run (exit code ${red.exitCode}) — did the tests fail for the right reason?\n\`\`\`\n${tail(ctx.root, red.log)}\n\`\`\``);
     if (green) parts.push(`\n## Green run (exit code ${green.exitCode}, by the runner)\n\`\`\`\n${tail(ctx.root, green.log, 15)}\n\`\`\``);
     if (green?.response) parts.push(`\n## Developer's response to round ${s.rounds}\n${green.response.responses.map((r) => `- ${r.finding}: ${r.action} — ${r.note}${r.evidence ? ` (${r.evidence})` : ''}`).join('\n')}`);
-    if (s.base && s.greenTree) parts.push(`\n## Diff since the task started\n\`\`\`diff\n${diff(ctx.root, s.base, s.greenTree, { exclude: ctx.runWrote })}\`\`\``);
-    if (ctx.runWrote.length) parts.push(`\nLeft out of the diff, written by the test runs: ${ctx.runWrote.join(', ')}`);
+    const output = runOutput(ctx, task);
+    if (s.base && s.greenTree) parts.push(`\n## Diff since the task started\n\`\`\`diff\n${diff(ctx.root, s.base, s.greenTree, { exclude: output })}\`\`\``);
+    if (s.base && s.greenTree && output.length) {
+      parts.push(`\n## Files the test runs wrote\nLeft out of the scope checks because only the runs wrote them. Check that they are output and nothing else:\n\`\`\`diff\n${diff(ctx.root, s.base, s.greenTree, { only: output })}\`\`\``);
+    }
+    const lastReview = ctx.events.filter((e) => e.task === task.id && e.type === 'review').at(-1);
+    if (kind === 'code' && lastReview && s.greenTree && s.greenTree !== lastReview.tree) {
+      const tests = diff(ctx.root, lastReview.tree, s.greenTree, { only: task.testFiles });
+      if (tests.trim()) parts.push(`\n## Test changes since your last review\nA test change alone proves red in rework, so check that no test got weaker:\n\`\`\`diff\n${tests}\`\`\``);
+    }
     parts.push(`\nThis is review round ${s.rounds + 1} of ${limits(ctx.plan).maxReviewRounds + s.grantedRounds}. End your reply with one \`\`\`json hangar-verdict block.`);
   }
   for (const iv of s.interventions.filter((i) => i.note)) parts.push(`\n## Guidance from ${iv.by}\n${iv.note}`);

@@ -172,10 +172,12 @@ and records a `red` event. **Red is proven** when all of these hold:
 
 In `rework`, red is also proven when the command ran and conditions 2 and 3 hold, whatever the exit code: the
 reviewer may ask for a test of behaviour that already works, and that test passes at once. The event then has
-`rework: true`, and the reviewer sees the test change in the next diff.
+`rework: true`. Since a weaker test would also pass, the reviewer's brief shows the test changes since its
+last review on their own, besides the diff from the task's start.
 
-Files written by the plan's own test and check runs ([§4.4](#44-running-a-command)) are left out of every
-"changed" condition in this section, [§4.3](#43-green) and [§4.5](#45-review).
+The task's run output ([§4.4](#44-running-a-command)) is left out of every "changed" condition in this
+section, [§4.3](#43-green) and [§4.5](#45-review). A red run that itself rewrites a file matching `testFiles`
+proves nothing.
 
 Otherwise the attempt counts. After `maxAttempts` unproven attempts the runner escalates the task
 (`red-unproven`, or `out-of-scope` if files outside `testFiles` changed).
@@ -187,7 +189,8 @@ a `green` event. **Green is proven** when all of these hold:
 
 1. the exit code is 0;
 2. every file changed since the base matches `files` or (for `code` tasks) `testFiles`;
-3. for `code` tasks, no file matching `testFiles` changed since the last proven red tree.
+3. for `code` tasks, no file matching `testFiles` changed since the last proven red tree, and the run itself
+   wrote none.
 
 A change to the tests after red escalates at once (`tests-changed`): only the tester changes tests, in rework,
 and red is then proven again. Other failures count as attempts, up to `maxAttempts` (`green-unproven` or
@@ -212,9 +215,17 @@ is 126 or 127 on POSIX, or 9009 on Windows. A command whose first word is not pl
 or an assignment) is judged by its exit code alone. Output text is never used for this: it depends on the
 system's language, and a test may print anything.
 
-The runner takes a snapshot before and after every run. Files that differ are what the run **wrote**
-(reports, coverage, caches): the event lists them in `wrote`, the runner tells the person to add them to
-`.gitignore`, and they are left out of the scope conditions and of the reviewer's diff from then on.
+The runner takes a snapshot before and after every run. Files that differ are what the run **wrote**: the
+event lists them in `wrote`, and the runner tells the person to add them to `.gitignore`. A task's **run
+output** is the files its own runs wrote since it last started that
+
+- did not exist when the plan's first task started, and
+- match neither its `files` nor its `testFiles`.
+
+Only run output is left out of the scope conditions. Anything else a run writes counts as a change like any
+other: a run that rewrites a file matching `testFiles` (code that replaces its own tests) is `tests-changed` at
+once, and a run that rewrites an existing file outside the write set is out of scope. The reviewer always sees
+the run output, with its content diff, in a section of its own.
 
 ### 4.5 Review
 
@@ -344,8 +355,10 @@ nothing more: not to commit, push, merge, publish or change security settings.
 `.hangar/runs/<plan-id>.jsonl` holds one JSON object per line (JSON Lines), appended by the runner and never
 edited. Readers MUST refuse a log whose `seq` or `prev` chain is broken.
 
-- **One writer at a time.** A runner appends only while it holds `<plan-id>.jsonl.lock`, created exclusively
-  (it waits, and removes a lock older than 30 s, which only a killed runner leaves).
+- **One writer at a time.** A runner appends only while it holds `<plan-id>.jsonl.lock`, created exclusively,
+  holding `<pid> <nonce>`. A waiter takes the lock over only when that process no longer exists (or the lock
+  is empty and older than 30 s), after checking the lock is still the one it read; a holder removes only its
+  own lock.
 - **Unfinished lines.** A last line without a line end is a write that did not finish. Readers ignore it, and
   the next append truncates it first.
 - **Line ends.** Readers accept `\n` and `\r\n`; `prev` hashes the line without its line end. Repositories
@@ -393,6 +406,13 @@ from the bytes on disk, never from the repository's index or filters: list the f
 temporary index. Flags such as skip-worktree and assume-unchanged, clean filters and fsmonitor therefore cannot
 hide a change, and nothing in the repository changes. Two snapshots are equal exactly when the code is the
 same. `changed` lists are `git diff --name-only` between two snapshots, as UTF-8 paths.
+
+Snapshot trees are reachable from no commit, so `git gc` would prune them (after two weeks by default) while
+a plan is paused. The runner pins every tree it records under `refs/hangar/<plan-id>/<seq>` and deletes the
+plan's refs once its checks pass.
+
+A change made through a symbolic link that leads outside the project is not seen (the snapshot holds the link,
+not what it points to); `hangar.mjs check` warns about such links.
 
 Ignored files are invisible: a change under an ignored path (`node_modules/`, `.env`, a build folder) is never
 seen, checked or reviewed, and a test file there can never prove red. `hangar.mjs check` warns about `files`
@@ -574,4 +594,6 @@ Rollback: revert the branch; nothing is migrated.
 - **1.0** (2026-12-30, unreleased): first version. Before release, after review: snapshots are built from the
   bytes on disk; files the runs write are left out of the scope checks; a test change alone proves red in
   rework; the run log has a lock, a head file and tolerates an unfinished last line and CRLF; duplicate JSON
-  keys are refused; overrides are checked and need no answer; a missing program is found before the run.
+  keys are refused; overrides are checked and need no answer; a missing program is found before the run; only
+  a task's own new run output is left out of the scope checks, and a run that rewrites its tests is
+  `tests-changed`; snapshot trees are pinned under `refs/hangar/`.

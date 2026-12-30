@@ -74,14 +74,46 @@ export function snapshot(root, { exclude = [] } = {}) {
   }
 }
 
+/**
+ * Keep a snapshot from git gc: trees no ref reaches are pruned after two weeks (at once with --prune=now),
+ * and a paused plan needs its old trees for diffs. Refs live under refs/hangar/<plan-id>/.
+ */
+export const pinTree = (root, planId, name, tree) => git(['update-ref', `refs/hangar/${planId}/${name}`, tree], { cwd: root });
+
+/** Drop a plan's pinned snapshots (when its run is done). */
+export function unpinPlan(root, planId) {
+  const refs = git(['for-each-ref', '--format=%(refname)', `refs/hangar/${planId}/`], { cwd: root }).split('\n').filter(Boolean);
+  if (refs.length) git(['update-ref', '--stdin'], { cwd: root, input: refs.map((r) => `delete ${r}\n`).join('') });
+  return refs.length;
+}
+
+/** Symbolic links in the working tree that lead outside the project: changes made through them are not seen. */
+export function outsideLinks(root) {
+  const listed = git([...RAW, 'ls-files', '-c', '-o', '--exclude-standard', '-z'], { cwd: root }).split('\0').filter(Boolean);
+  return listed.filter((f) => {
+    try {
+      if (!lstatSync(path.join(root, f)).isSymbolicLink()) return false;
+      const rel = path.relative(root, real(path.join(root, f)));
+      return rel.startsWith('..') || path.isAbsolute(rel);
+    } catch {
+      return false; // a dangling link
+    }
+  });
+}
+
 /** Files that differ between two tree ids. */
 export function changedFiles(root, from, to) {
   return git(['diff', '--name-only', '--no-renames', '-z', from, to], { cwd: root }).split('\0').filter(Boolean);
 }
 
-export function diff(root, from, to, { exclude = [] } = {}) {
-  return git(['diff', '--no-renames', from, to, '--', '.', ...exclude.map((p) => `:(exclude,literal)${p}`)], { cwd: root });
+/** A diff between two trees: everything but `exclude`, or with `only`, just those paths or globs. */
+export function diff(root, from, to, { exclude = [], only } = {}) {
+  const paths = only ? only.map((p) => (/[*?]/.test(p) ? `:(glob)${p}` : `:(literal)${p}`)) : ['.', ...exclude.map((p) => `:(exclude,literal)${p}`)];
+  return git(['diff', '--no-renames', from, to, '--', ...paths], { cwd: root });
 }
+
+/** Every file path in a tree. */
+export const treeFiles = (root, tree) => git(['ls-tree', '-r', '--name-only', '-z', tree], { cwd: root }).split('\0').filter(Boolean);
 
 /** Glob → RegExp: `**` any depth, `*` within one path segment, `?` one character; paths use `/`. */
 export function globToRegExp(glob) {

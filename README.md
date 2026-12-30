@@ -96,6 +96,21 @@ read-only roles rely on their instructions.
 
 These gaps belong in agentic-bundle, not in workarounds here; they are tracked there.
 
+## Known limits (later)
+
+- **`hangar.mjs` is not a security boundary.** The terminal check on `approve` and `intervene`, the hash
+  chain and the head file make accidents and casual edits visible; an agent that runs shell commands as you
+  can still get around them.
+- **Losing the head file.** `.hangar/runs/<plan-id>.head.json` belongs with its log: commit, copy or delete
+  the two together. If it is lost, the log is refused, and there is no repair command yet. A later
+  `hangar.mjs repair-head` will need a terminal and record an event.
+- **Speed.** Every snapshot hashes every file that is not ignored, twice per run. That is fine for small and
+  medium repositories but slow in very large ones; reusing git's stat cache safely is later work.
+- **Rework red** accepts any change to the tests, including a weaker one. The reviewer catches that: its brief
+  shows the test changes since its last review, next to the diff from the task's start.
+- **Run output.** Files a run creates that are new and outside the write set are left out of the scope
+  checks. The reviewer sees them with their content; add them to `.gitignore`.
+
 ## Develop
 
 ```bash

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -112,6 +112,19 @@ for (let i = 0; i < 25; i++) appendEvent(${JSON.stringify(log)}, { type: 'check'
     assert.throws(() => readEvents(log), /ends at #100 .* events were removed/);
     writeFileSync(log, `${[...lines.slice(0, -1), lines.at(-1).replace('after', 'edited')].join('\n')}\n`);
     assert.throws(() => readEvents(log), /does not match/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a lock left by a runner that is gone is taken over; a live holder is not robbed', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'hangar-lock-'));
+  try {
+    const log = path.join(dir, 'p.jsonl');
+    const dead = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' }).stdout;
+    writeFileSync(`${log}.lock`, `${dead} some-nonce`);
+    assert.equal(appendEvent(log, { type: 'check', name: 'n' }).seq, 1);
+    assert.equal(existsSync(`${log}.lock`), false, 'released');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

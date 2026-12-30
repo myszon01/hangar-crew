@@ -2,8 +2,9 @@
 // by Agent Hangar following the same spec). The state of every task is computed from it. No dependencies.
 
 import {
-  appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, truncateSync, writeFileSync,
+  appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, truncateSync, writeFileSync, writeSync,
 } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { isObj, limits, sha256, taskDigest } from './plan.mjs';
 
@@ -69,26 +70,47 @@ export function readEvents(file) {
 
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
-/** Run fn while holding <log>.lock, so two runners never append at once. */
+const readLock = (lock) => { try { return readFileSync(lock, 'utf8'); } catch { return null; } };
+const alive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code === 'EPERM'; // it exists, owned by someone else
+  }
+};
+
+/**
+ * Run fn while holding <log>.lock, so two runners never append at once. The lock holds "<pid> <nonce>". A
+ * waiter takes over a lock only when its process is gone (or the lock is empty and old), and checks the lock is
+ * still the one it saw before removing it; the holder removes only its own lock.
+ */
 function withLock(file, fn) {
   mkdirSync(path.dirname(file), { recursive: true });
   const lock = `${file}.lock`;
+  const mine = `${process.pid} ${randomUUID()}`;
   for (let waited = 0; ; waited += 25) {
     try {
-      closeSync(openSync(lock, 'wx'));
+      const fd = openSync(lock, 'wx');
+      writeSync(fd, mine);
+      closeSync(fd);
       break;
     } catch (e) {
       if (e.code !== 'EEXIST') throw e;
-      // A lock left by a runner that was killed: nothing holds a lock for more than a moment.
-      try { if (Date.now() - statSync(lock).mtimeMs > 30000) rmSync(lock, { force: true }); } catch { /* gone */ }
-      if (waited > 15000) throw new Error(`${lock}: another hangar.mjs is writing the log; try again (remove the file if no runner is active)`);
+      const seen = readLock(lock);
+      const pid = Number(seen?.split(' ')[0]);
+      let old = false;
+      try { old = Date.now() - statSync(lock).mtimeMs > 30000; } catch { /* gone */ }
+      const stale = seen !== null && (Number.isInteger(pid) && pid > 0 ? !alive(pid) : old);
+      if (stale && readLock(lock) === seen) rmSync(lock, { force: true });
+      else if (waited > 15000) throw new Error(`${lock}: another hangar.mjs (${seen ?? '?'}) is writing the log; try again`);
       sleep(25);
     }
   }
   try {
     return fn();
   } finally {
-    rmSync(lock, { force: true });
+    if (readLock(lock) === mine) rmSync(lock, { force: true });
   }
 }
 
