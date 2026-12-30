@@ -9,7 +9,7 @@ import { hostname } from 'node:os';
 import path from 'node:path';
 import { isObj, limits, sha256, taskDigest } from './plan.mjs';
 
-export const EVENT_TYPES = ['start', 'red', 'green', 'review', 'escalate', 'intervene', 'child', 'check', 'repair'];
+export const EVENT_TYPES = ['start', 'red', 'green', 'review', 'escalate', 'intervene', 'child', 'check', 'repair', 'abandon', 'release'];
 export const TASK_STATUS = ['pending', 'started', 'red', 'green', 'rework', 'done', 'escalated', 'skipped'];
 export const REASONS = ['rounds-exhausted', 'red-unproven', 'green-unproven', 'out-of-scope', 'tests-changed',
   'role-stopped', 'check-failed', 'child-unapproved'];
@@ -282,9 +282,19 @@ export function reduce(plan, events) {
   const checks = new Map();
   const problems = [];
   const removed = [];
+  const released = [];
+  let abandoned = null;
   let lastTaskEventSeq = 0;
 
   for (const e of events) {
+    if (e.type === 'abandon') {
+      abandoned = abandoned ?? { seq: e.seq, by: e.by };
+      continue;
+    }
+    if (e.type === 'release') {
+      released.push({ seq: e.seq, by: e.by });
+      continue;
+    }
     if (e.type === 'repair') {
       // A head that recorded this seq or a later one means the repair papered over removed events.
       let old = null;
@@ -383,7 +393,11 @@ export function reduce(plan, events) {
       s.status = 'escalated';
     }
   }
-  return { tasks, checks, problems, removed, lastTaskSeq: lastTaskEventSeq };
+  // A plan that a person abandoned stays abandoned: a plan file that says otherwise was edited back.
+  if (abandoned && plan.status !== 'abandoned') {
+    problems.push(`#${abandoned.seq}: ${abandoned.by} abandoned this plan, but its file now says "${plan.status}"; an abandoned plan never runs again (replan under a new id)`);
+  }
+  return { tasks, checks, problems, removed, abandoned, released, lastTaskSeq: lastTaskEventSeq };
 }
 
 /** Pending tasks whose dependencies are all done, in plan order. */
@@ -394,8 +408,8 @@ export function readyTasks(plan, tasks) {
 }
 
 /** not-started | in-progress | blocked | checks | done ("checks": every task finished, plan checks not yet passed). */
-export function runStatus(plan, { tasks, checks, lastTaskSeq, removed = [] }) {
-  if (removed.length) return 'blocked';
+export function runStatus(plan, { tasks, checks, lastTaskSeq, removed = [], abandoned = null }) {
+  if (removed.length || abandoned) return 'blocked';
   const all = [...tasks.values()];
   if (all.every((s) => s.status === 'pending')) return 'not-started';
   if (all.every((s) => ['done', 'skipped'].includes(s.status))) {

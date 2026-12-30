@@ -87,10 +87,12 @@ export function unpinPlan(root, planId) {
   return refs.length;
 }
 
+/** Tracked and untracked files that are not ignored, relative to the root. */
+export const listFiles = (root) => git([...RAW, 'ls-files', '-c', '-o', '--exclude-standard', '-z'], { cwd: root }).split('\0').filter(Boolean);
+
 /** Symbolic links in the working tree that lead outside the project: changes made through them are not seen. */
 export function outsideLinks(root) {
-  const listed = git([...RAW, 'ls-files', '-c', '-o', '--exclude-standard', '-z'], { cwd: root }).split('\0').filter(Boolean);
-  return listed.filter((f) => {
+  return listFiles(root).filter((f) => {
     try {
       if (!lstatSync(path.join(root, f)).isSymbolicLink()) return false;
       const rel = path.relative(root, real(path.join(root, f)));

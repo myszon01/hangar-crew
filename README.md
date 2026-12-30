@@ -105,7 +105,10 @@ These gaps belong in agentic-bundle, not in workarounds here; they are tracked t
   the two together. If it is lost, the log is refused until a person runs `hangar.mjs repair-head` in a
   terminal, which rewrites it from the intact log and records a `repair` event.
 - **Pinned snapshots.** Snapshot trees are kept under `refs/hangar/<plan-id>/` until the plan's checks pass.
-  For a plan you abandon, mark it `abandoned` and run `hangar.mjs release <plan>`.
+  To stop a plan for good, run `hangar.mjs abandon <plan> --by <you>` in a terminal, then
+  `hangar.mjs release <plan>`. Editing the file to say `abandoned` does not count, and editing an abandoned
+  plan back is reported by `check`. None of this stops anyone who can run `git update-ref -d` or append to the
+  log by hand; it makes the accident visible.
 - **Repairs are visible.** A `repair-head` that hides removed events blocks the run and shows up in `check`
   and `status`; one made with no old head at all is only a warning, since nothing can be compared.
 - **Speed.** Every snapshot hashes every file that is not ignored, twice per run. That is fine for small and
@@ -116,9 +119,11 @@ These gaps belong in agentic-bundle, not in workarounds here; they are tracked t
   session that loads `.claude/agents` and enforces their tool lists itself. Per-task worktrees are not built.
 - **Rework red** accepts any change to the tests, including a weaker one. The reviewer catches that: its brief
   shows the test changes since its last review, next to the diff from the task's start.
-- **Run output.** Only files matching `coverage/**`, `**/*.lcov`, `junit/**/*.xml`, `**/*.log` or the plan's
-  `outputs` may be written by a run; anything else is a change to the tests. Ignored files are never seen,
-  so `.gitignore` your build output. The reviewer sees run output with its content.
+- **Run output.** A run may create files only in output folders: `coverage/`, `junit/` and the folders the
+  plan's `outputs` name (each entry starts with a literal folder, such as `out/**`). A folder counts only if
+  it did not exist before the plan started, and never if it overlaps a task's files (case ignored). Anything
+  else a run writes, or any file it overwrites, is a change to the tests. Ignored files are never seen, so
+  `.gitignore` your build output. The reviewer sees run output with its content.
 
 ## Develop
 

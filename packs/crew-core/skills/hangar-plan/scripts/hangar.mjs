@@ -9,14 +9,15 @@ import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
 import { couldNotRun, runCommand } from './exec.mjs';
 import {
-  checkPlanFile, extractBlock, isStr, limits, planDigest, readPack, taskDigest, writePlanFile,
+  DEFAULT_OUTPUTS, checkPlanFile, extractBlock, isStr, limits, matchesNoCase, outputFolder, planDigest, readPack, taskDigest,
+  writePlanFile,
 } from './plan.mjs';
 import {
   ACTIONS, BLOCKING, REASONS, appendEvent, checkOverrides, checkResponse, checkVerdict, numberFindings, readEvents,
   readyTasks, reduce, repairHead, runDir, runLogPath, runStatus,
 } from './runlog.mjs';
 import {
-  changedFiles, diff, inside, matches, outside, outsideLinks, pinTree, projectRoot, relToRoot, snapshot, unpinPlan,
+  changedFiles, diff, inside, matches, outside, listFiles, outsideLinks, pinTree, projectRoot, relToRoot, snapshot, treeFiles, unpinPlan,
 } from './worktree.mjs';
 
 const HELP = `hangar.mjs — check and run Hangar plans (hangar-plan/1)
@@ -40,12 +41,14 @@ Running (the runner only; approved plans only; each call appends to .hangar/runs
   escalate <plan> <task> --reason <reason> --summary <text> [--question <text>]
   child <plan> <task>               settle a kind "plan" task from its child plan
   checks <plan>                     run the plan-level checks once every task is done or skipped
-  release <plan>                    drop the plan's pinned snapshots (refs/hangar/<plan-id>/) once it is done or
-                                    abandoned (a person, at a terminal, for any other plan)
+  release <plan> [--by <name>]      drop the plan's pinned snapshots (refs/hangar/<plan-id>/) once it is done or
+                                    abandoned with the abandon command (a person, at a terminal, for any other)
 
 People only (refused without an interactive terminal)
   approve <plan> --by <name>
   repair-head <plan> --by <name>    rewrite a lost run-log head from the (intact) log and record it
+  abandon <plan> --by <name> [--note <text>]
+                                    stop a plan for good (recorded in the run log)
   intervene <plan> <task> --by <name> --action <action> [--note <text>] [--grant <n>]
             [--override <finding,...>] [--reassign role=agent[:model]] [--split <T5,T6>]
 
@@ -93,6 +96,7 @@ function load(planFile, opts = {}) {
 }
 
 function forRun(ctx, taskId) {
+  if (ctx.state.abandoned) throw new Usage(`${ctx.plan.id} was abandoned by ${ctx.state.abandoned.by} (#${ctx.state.abandoned.seq}); it never runs again`);
   const [cut] = ctx.state.removed;
   if (cut) throw new Usage(`the run log lost events: repair #${cut.seq} by ${cut.by} replaced a head that recorded #${cut.headSeq}. Nothing runs until a person decides (replan, or start the run again)`);
   if (ctx.plan.status !== 'approved') throw new Usage(`the plan is "${ctx.plan.status}"; only an approved plan runs (a person approves it)`);
@@ -123,7 +127,7 @@ async function runAndWatch(ctx, command, { cwd = '.', timeoutSeconds = 600, log 
   const after = ctx.snap();
   const wrote = changedFiles(ctx.root, tree, after);
   if (wrote.length) {
-    note(`the run wrote ${wrote.join(', ')}. Only the plan's "outputs" (and ${DEFAULT_OUTPUTS.join(', ')}) count as output; anything else is a change to the tests. Put real output in .gitignore or "outputs".`);
+    note(`the run wrote ${wrote.join(', ')}. Only new files in output folders (${DEFAULT_OUTPUTS.join(', ')} and the plan's "outputs") count as output; anything else is a change to the tests. Put real output in .gitignore or in an output folder.`);
   }
   return { tree, run: {
     command, cwd, exitCode: r.exitCode, timedOut: r.timedOut, durationMs: r.durationMs, log: relToRoot(ctx.root, log),
@@ -134,14 +138,33 @@ async function runAndWatch(ctx, command, { cwd = '.', timeoutSeconds = 600, log 
 const runTest = (ctx, task, phase) => runAndWatch(ctx, task.test.command,
   { cwd: task.test.cwd, timeoutSeconds: task.test.timeoutSeconds ?? 600, log: logFile(ctx, task, phase) });
 
-/** Paths a test or check run may write without that counting as a change: common reports and logs. */
-export const DEFAULT_OUTPUTS = ['coverage/**', '**/*.lcov', 'junit/**/*.xml', '**/*.log'];
-
 /** The output globs of a plan: the defaults plus the plan's own `outputs`. */
 const outputGlobs = (plan) => [...DEFAULT_OUTPUTS, ...(plan.outputs ?? [])];
 
-/** Output: a path that matches the output globs and neither the task's files nor its testFiles. */
-const isOutput = (plan, task, f) => matches(f, outputGlobs(plan)) && !matches(f, [...task.files, ...(task.testFiles ?? [])]);
+/** Files in the tree from before the plan's first step: a run that overwrites one changed it, output or not. */
+function startFiles(ctx) {
+  if (!ctx.startFilesSet) {
+    const first = ctx.events.find((e) => e.type === 'start' && e.tree)?.tree;
+    ctx.startFilesSet = new Set(first ? treeFiles(ctx.root, first) : []);
+  }
+  return ctx.startFilesSet;
+}
+
+/** Output globs whose folder did not exist before the plan's first step (ignoring case): only those count. */
+function liveOutputs(ctx) {
+  if (!ctx.liveOutputs) {
+    const existing = new Set([...startFiles(ctx)].map((f) => outputFolder(f).toLowerCase()));
+    ctx.liveOutputs = outputGlobs(ctx.plan).filter((g) => !existing.has(outputFolder(g).toLowerCase()));
+  }
+  return ctx.liveOutputs;
+}
+
+/**
+ * Output: a file the runs created in an output folder that did not exist before the plan's first step, matching
+ * an output glob and neither the task's files nor its testFiles.
+ */
+const isOutput = (ctx, task, f) => matches(f, liveOutputs(ctx)) && !matchesNoCase(f, [...task.files, ...(task.testFiles ?? [])])
+  && !startFiles(ctx).has(f);
 
 /**
  * Run output of a task: output files its own runs wrote since it last started. Only these are left out of the
@@ -152,11 +175,11 @@ function runOutput(ctx, task) {
   const starts = ctx.events.filter((e) => e.type === 'start' && e.task === task.id);
   const since = starts.at(-1)?.seq ?? Infinity;
   const wrote = ctx.events.filter((e) => e.task === task.id && e.seq > since).flatMap((e) => e.wrote ?? []);
-  return [...new Set(wrote)].filter((f) => isOutput(ctx.plan, task, f)).sort();
+  return [...new Set(wrote)].filter((f) => isOutput(ctx, task, f)).sort();
 }
 
 /** What a run wrote that is not output: a change to how the tests run. */
-const runChanged = (ctx, task, run) => run.wrote.filter((f) => !isOutput(ctx.plan, task, f));
+const runChanged = (ctx, task, run) => run.wrote.filter((f) => !isOutput(ctx, task, f));
 
 /** Changed files that count: all but the task's run output. */
 const changedByRoles = (ctx, task, from, to) => {
@@ -178,6 +201,13 @@ const commands = {
       note(`warning: #${e.seq} repair by ${e.by} had no previous head, so removed events cannot be ruled out`);
     }
     const errors = [...ctx.state.problems];
+    if (runStatus(ctx.plan, ctx.state) === 'not-started') {
+      const present = new Set(listFiles(ctx.root).map((f) => outputFolder(f).toLowerCase()));
+      for (const g of ctx.plan.outputs ?? []) {
+        if (present.has(outputFolder(g).toLowerCase())) errors.push(`outputs: the folder ${outputFolder(g)}/ of "${g}" already exists; output needs a folder the runs create`);
+      }
+      for (const g of DEFAULT_OUTPUTS) if (present.has(outputFolder(g).toLowerCase())) note(`warning: ${outputFolder(g)}/ already exists, so runs that write there are not output`);
+    }
     for (const t of ctx.plan.tasks) {
       const s = ctx.state.tasks.get(t.id);
       const lastDigest = ctx.events.filter((e) => e.task === t.id).at(-1)?.taskDigest;
@@ -425,12 +455,33 @@ const commands = {
   async release({ pos: [file], opts }) {
     const ctx = load(file, opts);
     const run = runStatus(ctx.plan, ctx.state);
-    // Releasing a plan that may still run breaks its diffs once git gc runs: a person decides that.
-    if (ctx.plan.status !== 'abandoned' && run !== 'done') {
-      requireTerminal(`release on a plan that is ${ctx.plan.status} and ${run}`);
+    // Releasing a plan that may still run breaks its diffs once git gc runs: a person decides that. A plan
+    // counts as abandoned only when the log says so (hangar.mjs abandon), not because its file says so.
+    let by = 'runner';
+    if (!ctx.state.abandoned && run !== 'done') {
+      requireTerminal(`release on a plan that is ${run} and not abandoned`);
+      if (!isStr(opts.by)) throw new Usage('--by <your name>');
       if (!(await confirm(`${ctx.plan.id} is ${run}; its diffs break once git gc runs. Type the plan id to release anyway: `, ctx.plan.id))) return 1;
+      by = opts.by;
     }
-    note(`${ctx.plan.id}: released ${unpinPlan(ctx.root, ctx.plan.id)} pinned snapshot(s)`);
+    const n = unpinPlan(ctx.root, ctx.plan.id);
+    appendEvent(ctx.log, { type: 'release', by, run, refs: n });
+    note(`${ctx.plan.id}: released ${n} pinned snapshot(s)`);
+    return 0;
+  },
+
+  async abandon({ pos: [file], opts }) {
+    requireTerminal('abandon');
+    if (!isStr(opts.by)) throw new Usage('--by <your name>');
+    const ctx = load(file, opts);
+    if (ctx.state.abandoned) throw new Usage(`${ctx.plan.id} is already abandoned (#${ctx.state.abandoned.seq})`);
+    note(`${ctx.plan.title}: ${ctx.plan.id} revision ${ctx.plan.revision}, run ${runStatus(ctx.plan, ctx.state)}.`);
+    note('An abandoned plan never runs again, even if its file is edited back; a new plan id starts over.');
+    if (!(await confirm(`Type the plan id (${ctx.plan.id}) to abandon it as ${opts.by}: `, ctx.plan.id))) return 1;
+    const { approval, ...rest } = ctx.plan;
+    writePlanFile(ctx.planFile, { ...rest, status: 'abandoned' });
+    appendEvent(ctx.log, { type: 'abandon', by: opts.by, revision: ctx.plan.revision, ...(opts.note && { summary: opts.note }) });
+    note(`abandoned: ${file}. Run release to drop its pinned snapshots.`);
     return 0;
   },
 
@@ -528,7 +579,9 @@ export function approvalSummary(plan, digest) {
   }
   for (const [i, c] of (plan.checks ?? []).entries()) lines.push(`  check ${c.name ?? `checks[${i}]`}:  ${cmd(c)}`);
   const writes = plan.tasks.filter((t) => t.files).map((t) => `  ${t.id} (${t.owner}): ${[...t.files, ...(t.testFiles ?? [])].join(', ')}`);
-  return [...lines, '', 'and lets the roles change:', ...writes].join('\n');
+  const outputs = [...DEFAULT_OUTPUTS, ...(plan.outputs ?? []).map((g) => `${g} (this plan)`)];
+  return [...lines, '', 'and lets the roles change:', ...writes, '',
+    'Files the runs may create without that counting as a change (output):', ...outputs.map((g) => `  ${g}`)].join('\n');
 }
 
 function requireTerminal(command) {

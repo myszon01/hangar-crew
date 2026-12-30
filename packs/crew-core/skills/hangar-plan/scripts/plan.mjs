@@ -6,13 +6,45 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { projectRoot } from './worktree.mjs';
+import { matches, projectRoot } from './worktree.mjs';
 
 export const FORMAT = 'hangar-plan/1';
 export const MAX_REVIEW_ROUNDS = 3;
 export const DEFAULT_MAX_ATTEMPTS = 3;
 export const PLAN_STATUS = ['draft', 'approved', 'abandoned'];
 export const FILLS = ['planner', 'tester', 'owner', 'reviewer'];
+
+/** Folders a test or check run may create files in without that counting as a change. */
+export const DEFAULT_OUTPUTS = ['coverage/**', 'junit/**'];
+
+/** The folder an output glob lives in: its first path segment, which must be literal. */
+export const outputFolder = (glob) => glob.split('/')[0];
+
+const probe = (glob) => glob.replace(/\*\*|\*|\?/g, 'x');
+/** Glob match that ignores case, as macOS and Windows file systems do. */
+export const matchesNoCase = (file, globs) => matches(file.toLowerCase(), globs.map((g) => g.toLowerCase()));
+
+/**
+ * Errors for plan `outputs` that could hide a change. Output lives only in folders of its own: every entry starts
+ * with a literal folder (no wildcard in its first segment, nothing at the root), and that folder may not overlap
+ * any task's files or testFiles, ignoring case. That the folder does not exist yet is checked when the run starts.
+ */
+function checkOutputs(plan, errors) {
+  if (!Array.isArray(plan.outputs) || !Array.isArray(plan.tasks)) return;
+  const own = plan.tasks.flatMap((t) => [...(Array.isArray(t?.files) ? t.files : []), ...(Array.isArray(t?.testFiles) ? t.testFiles : [])]).filter(isStr);
+  plan.outputs.forEach((g, j) => {
+    if (!isStr(g)) return;
+    const where = `outputs[${j}]: "${g}"`;
+    const folder = outputFolder(g);
+    if (!g.includes('/') || !/^[A-Za-z0-9_.-]+$/.test(folder) || folder === '.' || folder === '..') {
+      return errors.push(`${where} must start with a literal folder of its own, such as "out/**" or "reports/junit/*.xml"; output is never at the root or under a wildcard`);
+    }
+    const inside = `${folder}/${probe(g.slice(folder.length + 1))}`;
+    const overlap = own.find((f) => outputFolder(f).toLowerCase() === folder.toLowerCase()
+      || matchesNoCase(inside, [f]) || matchesNoCase(probe(f), [g]));
+    if (overlap) errors.push(`${where} overlaps a task's files or testFiles ("${overlap}"): output needs a folder of its own`);
+  });
+}
 
 /** crew-core's roles; equal to "hangar.roles" in packs/crew-core/bundle.json (a test checks it). */
 export const CREW_CORE = {
@@ -385,6 +417,7 @@ export function checkPlan(plan, { packs = [] } = {}) {
     state.set(id, 'done');
   };
   for (const id of ids.keys()) visit(id, []);
+  checkOutputs(plan, errors);
   return { errors, warnings };
 }
 
