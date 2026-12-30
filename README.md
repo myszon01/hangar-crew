@@ -105,7 +105,10 @@ These gaps belong in agentic-bundle, not in workarounds here; they are tracked t
   the two together. If it is lost, the log is refused until a person runs `hangar.mjs repair-head` in a
   terminal, which rewrites it from the intact log and records a `repair` event.
 - **Pinned snapshots.** Snapshot trees are kept under `refs/hangar/<plan-id>/` until the plan's checks pass.
-  For a plan you abandon, mark it `abandoned` and run `hangar.mjs release <plan>`.
+  To stop a plan for good, run `hangar.mjs abandon <plan> --by <you>` in a terminal, then
+  `hangar.mjs release <plan>`. Editing the file to say `abandoned` does not count, and editing an abandoned
+  plan back is reported by `check`. None of this stops anyone who can run `git update-ref -d` or append to the
+  log by hand; it makes the accident visible.
 - **Repairs are visible.** A `repair-head` that hides removed events blocks the run and shows up in `check`
   and `status`; one made with no old head at all is only a warning, since nothing can be compared.
 - **Speed.** Every snapshot hashes every file that is not ignored, twice per run. That is fine for small and

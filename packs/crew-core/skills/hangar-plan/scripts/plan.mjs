@@ -6,13 +6,39 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { projectRoot } from './worktree.mjs';
+import { matches, projectRoot } from './worktree.mjs';
 
 export const FORMAT = 'hangar-plan/1';
 export const MAX_REVIEW_ROUNDS = 3;
 export const DEFAULT_MAX_ATTEMPTS = 3;
 export const PLAN_STATUS = ['draft', 'approved', 'abandoned'];
 export const FILLS = ['planner', 'tester', 'owner', 'reviewer'];
+
+/** Paths a test or check run may create without that counting as a change: common reports and logs. */
+export const DEFAULT_OUTPUTS = ['coverage/**', '**/*.lcov', 'junit/**/*.xml', '**/*.log'];
+
+// Names that change how tests or builds run. An output glob that matches one, at the root or in a folder,
+// would let a run plant it unseen.
+const SENSITIVE = ['GNUmakefile', 'Makefile', 'makefile', 'package.json', '.npmrc', 'conftest.py', 'pytest.ini',
+  'pyproject.toml', 'setup.cfg', 'tox.ini', 'go.mod', 'go.work', 'x_test.go', 'Cargo.toml', 'build.rs', 'pom.xml',
+  'build.gradle', 'build.gradle.kts', 'tsconfig.json', 'vitest.config.ts', 'vitest.workspace.ts', 'jest.config.js',
+  'ava.config.js', '.pnpmfile.cjs', '.yarnrc.yml', '.env', 'x.js', 'x.mjs', 'x.cjs', 'x.ts', 'x.py', 'x.go',
+  'x.java', 'x.rb', 'x.rs', 'x.tf', 'x.sh', 'x.json', 'x.yaml', 'x.yml', 'x.toml'];
+const probe = (glob) => glob.replace(/\*\*|\*|\?/g, 'x');
+
+/** Errors for plan `outputs` globs that would hide a change: too broad, or overlapping a task's write set. */
+function checkOutputs(plan, errors) {
+  if (!Array.isArray(plan.outputs) || !Array.isArray(plan.tasks)) return;
+  const own = plan.tasks.flatMap((t) => [...(Array.isArray(t?.files) ? t.files : []), ...(Array.isArray(t?.testFiles) ? t.testFiles : [])]).filter(isStr);
+  plan.outputs.forEach((g, j) => {
+    if (!isStr(g)) return;
+    const where = `outputs[${j}]: "${g}"`;
+    const hit = SENSITIVE.flatMap((n) => [n, `a/${n}`]).find((n) => matches(n, [g]));
+    if (hit) return errors.push(`${where} is too broad: it would match ${hit}, which can change how tests run. Name the report files or their folder`);
+    const overlap = own.find((f) => matches(probe(f), [g]) || matches(probe(g), [f]));
+    if (overlap) errors.push(`${where} overlaps a task's files or testFiles ("${overlap}"): a run could rewrite them unseen`);
+  });
+}
 
 /** crew-core's roles; equal to "hangar.roles" in packs/crew-core/bundle.json (a test checks it). */
 export const CREW_CORE = {
@@ -385,6 +411,7 @@ export function checkPlan(plan, { packs = [] } = {}) {
     state.set(id, 'done');
   };
   for (const id of ids.keys()) visit(id, []);
+  checkOutputs(plan, errors);
   return { errors, warnings };
 }
 

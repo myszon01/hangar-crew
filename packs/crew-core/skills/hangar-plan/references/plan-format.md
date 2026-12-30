@@ -1,6 +1,6 @@
 # Hangar plan format
 
-**Format id:** `hangar-plan/1` · **Document version:** 1.1 (2026-12-30) · **Status:** draft until the first
+**Format id:** `hangar-plan/1` · **Document version:** 1.2 (2026-12-30) · **Status:** draft until the first
 Hangar Crew release
 
 This is the one plan and roadmap format used by Hangar Crew's `/plan` and `/build` commands and by Agent
@@ -71,7 +71,7 @@ Context, evidence and risks for the reviewer go here, in prose.
 | `format` | string | yes | Exactly `"hangar-plan/1"`. |
 | `id` | plan id | yes | Stable. Names the run log. Never changes once approved. |
 | `title` | string | yes | One line. |
-| `status` | enum | yes | `draft`, `approved` or `abandoned` ([§6](#6-approval)). How far the build has got is in the run log. |
+| `status` | enum | yes | `draft`, `approved` or `abandoned` ([§6](#6-approval)). How far the build has got is in the run log. A plan is abandoned for good only by an `abandon` event ([§7.2](#72-event-types)); a file edited back from `abandoned` is a problem. |
 | `revision` | integer ≥ 1 | yes | Starts at 1; goes up by 1 on every replan ([§10](#10-replanning)). |
 | `goal` | string | yes | The outcome, in one or two sentences. |
 | `nonGoals` | string[] | no | What is deliberately out of scope. |
@@ -79,7 +79,7 @@ Context, evidence and risks for the reviewer go here, in prose.
 | `decisions` | Decision[] | no | Choices and assumptions ([§2.2](#22-decision)). |
 | `checks` | Check[] | no | Commands run once every task is done or skipped, e.g. the whole test suite or a linter. Names MUST be unique. |
 | `limits` | Limits | no | [§2.3](#23-limits). |
-| `outputs` | path or glob[] | no | Files the test and check runs may write without that counting as a change (reports, caches), besides the defaults in [§4.4](#44-running-a-command). Since 1.1. |
+| `outputs` | path or glob[] | no | Files the test and check runs may create without that counting as a change (reports, caches), besides the defaults in [§4.4](#44-running-a-command). Since 1.1. A glob MUST NOT match a name that changes how tests or builds run (such as `Makefile`, `package.json`, `conftest.py`, `go.mod`, or any source file), and MUST NOT overlap any task's `files` or `testFiles`; so `**`, `*` and `**/*.json` are refused (since 1.2). |
 | `approval` | Approval | only when `approved` | [§6](#6-approval). |
 | `history` | HistoryEntry[] | no | One entry per earlier revision ([§10](#10-replanning)). |
 | `tasks` | Task[] | yes | At least one, in the order a person should read them. Run order comes from `dependsOn`. |
@@ -218,8 +218,9 @@ system's language, and a test may print anything.
 
 The runner takes a snapshot before and after every run. Files that differ are what the run **wrote**: the
 event lists them in `wrote`, and the runner tells the person to add them to `.gitignore`. A task's **run
-output** is the files its own runs wrote since it last started that match an **output glob** and neither its
-`files` nor its `testFiles`. The output globs are `coverage/**`, `**/*.lcov`, `junit/**/*.xml`, `**/*.log`
+output** is the files its own runs wrote since it last started that match an **output glob**, neither its
+`files` nor its `testFiles`, and did not exist before the plan's first step (since 1.2: a run that overwrites
+an existing file, such as a tracked `expected.log` fixture, changed it, whatever its name). The output globs are `coverage/**`, `**/*.lcov`, `junit/**/*.xml`, `**/*.log`
 and the plan's `outputs`. Files `.gitignore` hides are never seen at all, so ignoring real output works too.
 
 Only run output is left out of the scope conditions. Anything else a run writes changes what the tests do, so
@@ -405,6 +406,8 @@ files can write consistent ones. Hooks and Agent Hangar watch this one file to f
 | `child` | `plan`, `childDigest`, `run` | A plan task settled from its child plan. |
 | `check` | `name`, `tree`, `command`, `cwd`, `exitCode`, `timedOut`, `durationMs`, `log`, `wrote`, `after`, `proven`, `reason`? | A plan-level check. |
 | `repair` | `by`, `summary`, `previousHead` | A person rewrote the head from the log (`previousHead`: the old head file's text, or `null`). No task; it changes no state. Since 1.1. |
+| `abandon` | `by`, `revision`, `summary`? | A person stopped the plan for good. No task. The run is `blocked` from then on, the runner refuses every step, and a plan file whose `status` is no longer `abandoned` is a problem. Since 1.2. |
+| `release` | `by`, `run`, `refs` | The plan's pinned snapshots were dropped (`run`: the run status then; `refs`: how many). No task; it changes no state. Since 1.2. |
 
 ### 7.3 Snapshots
 
@@ -418,9 +421,10 @@ same. `changed` lists are `git diff --name-only` between two snapshots, as UTF-8
 
 Snapshot trees are reachable from no commit, so `git gc` would prune them (after two weeks by default) while
 a plan is paused. The runner pins every tree it records under `refs/hangar/<plan-id>/<seq>` (and
-`<seq>-after`) and deletes the plan's refs once its checks pass. `hangar.mjs release <plan>` drops them for an
-abandoned plan; for a plan that may still run, only a person may release them (at a terminal), since its
-diffs break once git gc runs.
+`<seq>-after`) and deletes the plan's refs once its checks pass. `hangar.mjs release <plan>` drops them for a
+plan the log shows as done or abandoned (an `abandon` event, which `hangar.mjs abandon` records for a person
+at a terminal); for any other plan only a person may release them, since its diffs break once git gc runs.
+Every release is recorded as a `release` event.
 
 A change made through a symbolic link that leads outside the project is not seen (the snapshot holds the link,
 not what it points to); `hangar.mjs check` warns about such links.
@@ -601,6 +605,11 @@ Rollback: revert the branch; nothing is migrated.
 - Other tools put their own data in fields whose names start with `x-`, on the plan or on a task.
 
 ## Changelog
+
+- **1.2** (2026-12-30): additive. New event types `abandon` and `release`; a plan is abandoned for good only by
+  an `abandon` event, and `release` without a person needs a done or abandoned run. `outputs` globs that are
+  too broad or overlap a write set are refused, and the approval prompt lists the output globs. Run output
+  counts only files that did not exist before the plan's first step.
 
 - **1.1** (2026-12-30): additive. Run events record `after`, the snapshot just after the run; the reviewer's
   run-output diff uses it. New plan field `outputs`: run output is now an allowlist (default output globs plus

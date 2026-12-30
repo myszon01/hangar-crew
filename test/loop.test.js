@@ -382,15 +382,56 @@ test('release drops a plan\'s pinned snapshots; repair-head needs a person at a 
   assert.equal(r.status, 2);
   assert.match(r.stderr, /interactive terminal/);
   assert.notEqual(git('for-each-ref', 'refs/hangar/greeting/'), '', 'nothing released');
+  // Editing the file to say "abandoned" is not abandoning: release still needs a person.
   const abandoned = { ...demoPlan(), status: 'abandoned' };
   write(path.join(dir, PLAN), planMarkdown(abandoned));
+  r = hangar(dir, 'release', PLAN);
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /not abandoned.*interactive terminal/);
+  for (const cmd of ['abandon', 'repair-head']) {
+    const out = hangar(dir, cmd, PLAN, '--by', 'agent');
+    assert.equal(out.status, 2);
+    assert.match(out.stderr, /interactive terminal/);
+  }
+  // What `hangar.mjs abandon` records once the person confirms at the terminal (test setup).
+  appendEvent(path.join(dir, '.hangar/runs/greeting.jsonl'), { type: 'abandon', by: 'founder', revision: 1 });
   r = hangar(dir, 'release', PLAN);
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stderr, /released 1 pinned snapshot/);
   assert.equal(git('for-each-ref', 'refs/hangar/greeting/'), '');
-  const repair = hangar(dir, 'repair-head', PLAN, '--by', 'agent');
-  assert.equal(repair.status, 2);
-  assert.match(repair.stderr, /interactive terminal/);
+  assert.equal(events(dir).at(-1).type, 'release');
+  // Putting the plan back afterwards is caught, and nothing runs.
+  write(path.join(dir, PLAN), planMarkdown(approved(demoPlan())));
+  const check = hangar(dir, 'check', PLAN);
+  assert.equal(check.status, 1);
+  assert.match(check.stderr, /founder abandoned this plan, but its file now says "approved"/);
+  assert.match(hangar(dir, 'red', PLAN, 'T1').stderr, /was abandoned by founder/);
+});
+
+test('plan outputs may not be broad or overlap a write set, and the approval prompt lists them', () => {
+  const errs = (outputs) => checkPlan({ ...demoPlan(), outputs }).errors.join('\n');
+  assert.match(errs(['**']), /too broad: it would match GNUmakefile/);
+  assert.match(errs(['*']), /too broad/);
+  assert.match(errs(['**/*.json']), /too broad: it would match package\.json/);
+  assert.match(errs(['src/**']), /overlaps a task's files or testFiles \("src\/greet\.mjs"\)/);
+  assert.match(errs(['test/*.mjs']), /too broad|overlaps/);
+  assert.equal(errs(['reports/**', 'out/result.txt']), '');
+  const text = approvalSummary({ ...demoPlan(), outputs: ['reports/**'] }, 'sha256:x');
+  assert.match(text, /create without that counting as a change[\s\S]*coverage\/\*\*[\s\S]*reports\/\*\* \(this plan\)/);
+});
+
+test('a run that overwrites an existing file is a change even if it looks like output', () => {
+  const plan = demoPlan();
+  plan.tasks[0].test.command = 'node -e "require(\'fs\').writeFileSync(\'expected.log\', \'weakened\')" && node --test test/greet.test.mjs';
+  const { dir, git, write } = setup(plan);
+  write('expected.log', 'the fixture a test compares against\n');
+  git('add', 'expected.log');
+  git('commit', '-qm', 'fixture');
+  hangar(dir, 'start', PLAN, 'T1');
+  write('test/greet.test.mjs', GREET_TEST);
+  const r = hangar(dir, 'red', PLAN, 'T1');
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /the test run itself wrote expected\.log, which is not output/);
 });
 
 test('a run that writes any file outside the plan\'s outputs (a GNUmakefile that takes over the test) is a change to the tests', { skip: process.platform === 'win32' && 'needs make' }, () => {
