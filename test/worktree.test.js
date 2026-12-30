@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { after, test } from 'node:test';
-import { runCommand, NOT_RUN } from '../packs/crew-core/skills/hangar-plan/scripts/exec.mjs';
+import { couldNotRun, runCommand } from '../packs/crew-core/skills/hangar-plan/scripts/exec.mjs';
 import { changedFiles, globToRegExp, outside, snapshot } from '../packs/crew-core/skills/hangar-plan/scripts/worktree.mjs';
 import { cleanup, repo, write } from './helpers.js';
 
@@ -49,7 +49,7 @@ test('a command runs once through the shell, exactly as written', async () => {
   assert.equal(r.exitCode, 7);
   assert.equal((await runCommand('node -e "process.exit(0)" && node -e "process.exit(3)"', { echo: null })).exitCode, 3);
   const missing = await runCommand('no-such-command-hangar-test', { echo: null });
-  assert.ok(NOT_RUN.includes(missing.exitCode), `exit ${missing.exitCode}`);
+  assert.ok(couldNotRun(missing), `exit ${missing.exitCode}`);
 });
 
 test('a timeout kills the whole process tree and proves nothing', async () => {

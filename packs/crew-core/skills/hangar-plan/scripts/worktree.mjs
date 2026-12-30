@@ -1,7 +1,7 @@
 // Snapshots of the working tree. Never changes the index, HEAD or any file. No dependencies.
 
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -11,10 +11,16 @@ export function git(args, opts = {}) {
   return r.stdout;
 }
 
-export const projectRoot = (cwd = '.') => path.resolve(git(['rev-parse', '--show-toplevel'], { cwd }).trim());
+// Real paths on both sides, so short (8.3) Windows names and symlinked temp folders compare equal.
+const real = (p) => realpathSync.native(path.resolve(p));
+export const projectRoot = (cwd = '.') => real(git(['rev-parse', '--show-toplevel'], { cwd }).trim());
 
-/** A path relative to the project root, with "/" separators. */
-export const relToRoot = (root, file) => path.relative(root, path.resolve(file)).split(path.sep).join('/');
+/** A path relative to the project root, with "/" separators. The file's folder must exist. */
+export function relToRoot(root, file) {
+  const abs = path.resolve(file);
+  const dir = existsSync(abs) ? real(abs) : path.join(real(path.dirname(abs)), path.basename(abs));
+  return path.relative(root, dir).split(path.sep).join('/');
+}
 
 /**
  * Git tree id of the working tree: tracked and untracked files, .gitignore respected, `.hangar/` and the

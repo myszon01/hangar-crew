@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
-import { NOT_RUN, runCommand } from './exec.mjs';
+import { couldNotRun, runCommand } from './exec.mjs';
 import {
   checkPlanFile, extractBlock, isStr, limits, planDigest, readPack, taskDigest, writePlanFile,
 } from './plan.mjs';
@@ -113,7 +113,7 @@ async function runTest(ctx, task, phase) {
   const r = await runCommand(task.test.command, { cwd, timeoutSeconds: task.test.timeoutSeconds ?? 600, log });
   return { tree, result: r, run: {
     command: task.test.command, cwd: task.test.cwd ?? '.', exitCode: r.exitCode, timedOut: r.timedOut,
-    durationMs: r.durationMs, log: relToRoot(ctx.root, log), ...(r.error && { error: r.error }),
+    durationMs: r.durationMs, log: relToRoot(ctx.root, log), ...(r.error && { error: r.error }), ...(r.notFound && { notFound: true }),
   } };
 }
 
@@ -218,12 +218,13 @@ const commands = {
     const outOfScope = outside(changed, task.testFiles);
     const testFilesChanged = inside(changed, task.testFiles).length > 0;
     const exit = run.exitCode;
-    const failed = Number.isInteger(exit) && exit !== 0 && !NOT_RUN.includes(exit);
+    const notRun = couldNotRun(run);
+    const failed = Number.isInteger(exit) && exit !== 0 && !notRun;
     const proven = failed && testFilesChanged && outOfScope.length === 0;
     const why = proven ? undefined
       : outOfScope.length ? `files outside testFiles changed: ${outOfScope.join(', ')}`
         : !testFilesChanged ? 'no file in testFiles changed: there are no new tests'
-          : run.timedOut ? 'the command timed out' : NOT_RUN.includes(exit) ? `exit code ${exit}: the command could not run` : 'the command passed';
+          : run.timedOut ? 'the command timed out' : notRun ? `exit code ${exit}: the command could not run` : 'the command passed';
     const attempt = s.attempts.red + 1;
     record(ctx, task, { type: 'red', by: 'runner', attempt, tree, ...run, changed, outOfScope, testFilesChanged, proven, ...(why && { summary: why }) });
     note(`red ${proven ? 'proven' : `NOT proven: ${why}`} (exit code ${exit ?? 'none'}; log ${run.log})`);

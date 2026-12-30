@@ -160,8 +160,9 @@ The runner records a `start` event with a **snapshot** ([§7.3](#73-snapshots)) 
 The tester writes tests for every acceptance item, changing only `testFiles`. The runner runs `test.command`
 and records a `red` event. **Red is proven** when all of these hold:
 
-1. the exit code is a number other than 0 and other than the codes that mean the command could not run at
-   all: 126 and 127 on POSIX, 9009 on Windows. A timeout is not red;
+1. the exit code is a number other than 0, and the command ran: not 126 or 127 on POSIX, not 9009 on Windows,
+   and on Windows the first 4 KiB of output do not contain cmd.exe's "is not recognized as an internal or
+   external command" (cmd.exe often reports a missing command as exit code 1). A timeout is not red;
 2. at least one file matching `testFiles` changed since the reference tree (the base; in rework, the last
    green tree);
 3. no other file changed since the reference tree.
@@ -190,7 +191,7 @@ After a review that asked for changes, the first green run MUST carry the owner'
 The runner passes the command string to the platform shell **once, as one argument**, and never splits,
 quotes or joins it again: `/bin/sh -c '<command>'` on POSIX and `cmd.exe /d /s /c "<command>"` on Windows
 (what Node.js does with `shell: true`). It runs it from `cwd` with no input, kills the whole process tree when
-`timeoutSeconds` runs out (and any process the command leaves behind when it exits), saves the combined output
+`timeoutSeconds` runs out (on POSIX also any process the command leaves behind), saves the combined output
 to a log file under `.hangar/runs/<plan-id>/`, and records the exact command string in the event.
 
 ### 4.5 Review
