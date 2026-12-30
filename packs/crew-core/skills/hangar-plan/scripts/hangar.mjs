@@ -580,8 +580,13 @@ export function approvalSummary(plan, digest) {
   for (const [i, c] of (plan.checks ?? []).entries()) lines.push(`  check ${c.name ?? `checks[${i}]`}:  ${cmd(c)}`);
   const writes = plan.tasks.filter((t) => t.files).map((t) => `  ${t.id} (${t.owner}): ${[...t.files, ...(t.testFiles ?? [])].join(', ')}`);
   const outputs = [...DEFAULT_OUTPUTS, ...(plan.outputs ?? []).map((g) => `${g} (this plan)`)];
+  const warn = plan.outputs?.length
+    ? ['', `CHECK: this plan adds output folders (${plan.outputs.map((g) => g.split('/')[0] + '/').join(', ')}). Files a run writes there`,
+      'are not seen as changes, so none of them may be a folder the build or test runner loads files from',
+      '(a Makefile include, jest roots, vitest include or setupFiles, pytest rootdir, tsconfig include).']
+    : [];
   return [...lines, '', 'and lets the roles change:', ...writes, '',
-    'Files the runs may create without that counting as a change (output):', ...outputs.map((g) => `  ${g}`)].join('\n');
+    'Files the runs may create without that counting as a change (output):', ...outputs.map((g) => `  ${g}`), ...warn].join('\n');
 }
 
 function requireTerminal(command) {

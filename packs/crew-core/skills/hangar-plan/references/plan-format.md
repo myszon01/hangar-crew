@@ -1,6 +1,6 @@
 # Hangar plan format
 
-**Format id:** `hangar-plan/1` · **Document version:** 1.2 (2026-12-30) · **Status:** draft until the first
+**Format id:** `hangar-plan/1` · **Document version:** 1.3 (2026-12-30) · **Status:** draft until the first
 Hangar Crew release
 
 This is the one plan and roadmap format used by Hangar Crew's `/plan` and `/build` commands and by Agent
@@ -79,7 +79,7 @@ Context, evidence and risks for the reviewer go here, in prose.
 | `decisions` | Decision[] | no | Choices and assumptions ([§2.2](#22-decision)). |
 | `checks` | Check[] | no | Commands run once every task is done or skipped, e.g. the whole test suite or a linter. Names MUST be unique. |
 | `limits` | Limits | no | [§2.3](#23-limits). |
-| `outputs` | glob[] | no | Folders the test and check runs may create files in without that counting as a change (reports, caches), besides the defaults in [§4.4](#44-running-a-command). Since 1.1. Since 1.2, each entry MUST start with a literal folder: a first path segment of letters, digits, `_`, `.` and `-` only, not `.` or `..`, followed by `/` (`out/**`, `reports/junit/*.xml`). Nothing at the root and no wildcard in the first segment, so `**`, `*.log` and `**/*.mk` are refused. The folder MUST NOT overlap any task's `files` or `testFiles` and MUST NOT exist before the plan's first step; both are compared ignoring case, as macOS and Windows file systems do. |
+| `outputs` | glob[] | no | Folders the test and check runs may create files in without that counting as a change (reports, caches), besides the defaults in [§4.4](#44-running-a-command). Since 1.1. Since 1.2, each entry MUST start with a literal folder: a first path segment of letters, digits, `_`, `.` and `-` only, not `.` or `..`, followed by `/` (`out/**`, `reports/junit/*.xml`). Nothing at the root and no wildcard in the first segment, so `**`, `*.log` and `**/*.mk` are refused. The folder MUST NOT overlap any task's `files` or `testFiles` and MUST NOT exist before the plan's first step; both are compared ignoring case, as macOS and Windows file systems do. A writer MUST NOT name a folder the build or test runner loads files from (a Makefile include, jest `roots`, vitest `include`, pytest `rootdir`): a checker cannot know what a command loads, so this is the writer's and the approver's job, and `approve` flags every plan with `outputs`. |
 | `approval` | Approval | only when `approved` | [§6](#6-approval). |
 | `history` | HistoryEntry[] | no | One entry per earlier revision ([§10](#10-replanning)). |
 | `tasks` | Task[] | yes | At least one, in the order a person should read them. Run order comes from `dependsOn`. |
@@ -608,6 +608,9 @@ Rollback: revert the branch; nothing is migrated.
 - Other tools put their own data in fields whose names start with `x-`, on the plan or on a task.
 
 ## Changelog
+
+- **1.3** (2026-12-30): additive. A writer MUST NOT name an `outputs` folder that the build or test runner
+  loads files from, and `approve` flags every plan with `outputs` so the person checks it.
 
 - **1.2** (2026-12-30): new event types `abandon` and `release`; a plan is abandoned for good only by an
   `abandon` event, and `release` without a person needs a done or abandoned run. Output lives only in folders

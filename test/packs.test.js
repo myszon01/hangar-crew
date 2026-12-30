@@ -5,6 +5,8 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 // agentic-bundle has no documented library API yet; these are the modules its CLI uses.
 import { loadBundle, validateBundle } from '@myszon01/agentic-bundle/lib/bundle.js';
+import { checkPlan, readPack } from '../packs/crew-core/skills/hangar-plan/scripts/plan.mjs';
+import { demoPlan } from './helpers.js';
 
 const root = fileURLToPath(new URL('../packs/', import.meta.url));
 const packs = readdirSync(root).filter((d) => existsSync(path.join(root, d, 'bundle.json'))).sort();
@@ -12,7 +14,9 @@ const WRITE_TOOLS = ['write', 'edit', 'bash'];
 // Roles that must not change anything: their allowlist is enforced by the agent, not just their wording.
 const READ_ONLY = new Set(['planner', 'reviewer']);
 
-test('there is a crew-core pack', () => assert.ok(packs.includes('crew-core')));
+test('there are the crew-core and typescript packs', () => {
+  for (const p of ['crew-core', 'typescript']) assert.ok(packs.includes(p), p);
+});
 
 for (const pack of packs) {
   test(`${pack}: valid for agentic-bundle, no warnings`, async () => {
@@ -64,4 +68,24 @@ test('crew-core: the roles /plan and /build delegate to exist', async () => {
     assert.match(commands.get('build'), new RegExp(`\`H ${step} P`), step);
   }
   assert.doesNotMatch(commands.get('build'), /`H (approve|intervene)/, 'agents never approve or intervene');
+});
+
+test('typescript: one role per slot but planner, it builds on crew-core, and a plan can use its roles', async () => {
+  const bundle = await loadBundle(path.join(root, 'typescript'));
+  const { requires, roles } = bundle.manifest.hangar;
+  assert.deepEqual(requires, ['crew-core']);
+  assert.deepEqual(roles.map((r) => `${r.name}:${r.fills}`).sort(),
+    ['typescript-developer:owner', 'typescript-reviewer:reviewer', 'typescript-tester:tester']);
+  for (const r of roles) assert.deepEqual(r.languages, ['typescript', 'javascript']);
+  assert.deepEqual(bundle.skills.map((s) => s.name), ['typescript-conventions']);
+  for (const agent of bundle.agents) {
+    assert.match(agent.body, /`typescript-conventions` skill/, `${agent.name} reads the conventions`);
+    assert.match(agent.body, /crew-core/, `${agent.name} keeps crew-core's rules`);
+  }
+  const plan = demoPlan({ packs: ['crew-core', 'typescript'] });
+  Object.assign(plan.tasks[0], { owner: 'typescript-developer', tester: 'typescript-tester', reviewer: 'typescript-reviewer' });
+  const pack = readPack(path.join(root, 'typescript'));
+  assert.deepEqual(checkPlan(plan, { packs: [pack] }).errors, []);
+  Object.assign(plan.tasks[0], { owner: 'typescript-tester' });
+  assert.match(checkPlan(plan, { packs: [pack] }).errors.join(), /typescript-tester/, 'a tester cannot own a task');
 });

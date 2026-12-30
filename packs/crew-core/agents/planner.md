@@ -30,6 +30,8 @@ The session that called you writes the plan file.
      `coverage/` or `junit/`, such as `out/**` or `reports/junit/*.xml`. Each entry starts with a folder name
      (no wildcard, nothing at the root); the folder must not exist yet and must not hold any task's files.
      Anything else a run writes counts as a test change. Prefer `.gitignore` for real build output.
+     Never put an output folder where the build or test runner loads files from (a Makefile include, jest
+     `roots`, vitest `include`, pytest `rootdir`): a run could plant code there unseen.
    - `kind: "change"` only when no failing test can sensibly come first (docs, configuration); say why in the
      task's `description`. Use `kind: "plan"` with a child plan for a feature too big for one plan.
 4. **Add plan-level `checks`**: the full test suite and any linter or type checker the project already uses.
