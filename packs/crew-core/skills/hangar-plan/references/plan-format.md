@@ -324,9 +324,9 @@ Every `.xml` file in the folder is read. A **test case** is a `<testcase>`; it f
 `<error>` child and was skipped with `<skipped>`. Its id is its suite names, `classname` and `name`, joined
 with ` › `. A case **maps** to `testFiles` when its `file` attribute, its suite's `file` or `name`, or its
 `classname` (as a path, or as a Java class `a.b.C` → `…/a/b/C.<ext>`) names a file that matches `testFiles`.
-If no case in a report carries a file or class at all (node:test writes `classname="test"`), mapping is not
-required, and tests are matched by id between red and green. A case whose `name` is a test file's path and
-that carries no file of its own is **file-level** (node:test reports a whole file that way when it could not
+If no case in a report carries a file or class at all, mapping is not required, and tests are matched by id
+between red and green. A case whose `name` is a test file's path, and whose `file` (if any) is that same file,
+is **file-level** (node:test reports a whole file that way when it could not
 load it, or ran no test in it): it counts as a failing test from `testFiles` at red, but never as a test that
 ran at green.
 
@@ -334,10 +334,11 @@ No report, or one with no `<testsuites>`/`<testsuite>`, or one with no test case
 `redKind: "compile"`) and no green, whatever the exit code. The folder is always emptied or created fresh
 before the run, so a report left by an earlier run never counts.
 
-**node:test** names no file or class in its report, so its tests cannot be traced to `testFiles`. For such a
-report the only guard against a green run that tested nothing is the match of red's failing tests by id: a
-filter that skips them leaves them missing at green. A checker SHOULD warn about a plan whose test command uses
-node:test's JUnit reporter, and the command SHOULD run only the task's own test files. The event records `report`: `{ files, sha256, tests, passed, failed, errors, skipped, testFilesPassed,
+A report that names no file or class at all (node:test before Node 24 writes `classname="test"` and no
+`file`; from Node 24 every case has a `file`) cannot be traced to `testFiles`. For such a report the only
+guard against a green run that tested nothing is the match of red's failing tests by id: a filter that skips
+them leaves them missing at green. The runner SHOULD warn when a run's report has no locations, and the
+command SHOULD run only the task's own test files. The event records `report`: `{ files, sha256, tests, passed, failed, errors, skipped, testFilesPassed,
 testFilesFailed }`, and a proven red records `failedTests`, the ids of the cases that failed (at most 200).
 The reviewer's brief shows the counts of both runs.
 

@@ -62,6 +62,17 @@ const NODE = `<?xml version="1.0" encoding="utf-8"?>
 	<!-- tests 2 -->
 </testsuites>`;
 
+// Node 24 and later name the file on every case, and on the case for a whole file that could not load.
+const NODE24 = `<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testcase name="T1.A1 greets by name" time="0.001" classname="test" file="ROOT/test/greet.test.mjs"><failure/></testcase>
+	<testcase name="other" time="0.001" classname="test" file="ROOT/test/other.test.mjs"/>
+</testsuites>`;
+const NODE24_FILE = `<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testcase name="test/greet.test.mjs" time="0.03" classname="test" file="ROOT/test/greet.test.mjs" failure="test failed"><failure/></testcase>
+</testsuites>`;
+
 const NODE_NOTHING_RAN = `<?xml version="1.0" encoding="utf-8"?>
 <testsuites>
 	<testcase name="test/greet.test.mjs" time="0.03" classname="test"/>
@@ -106,6 +117,12 @@ test('test cases map to testFiles by file, suite name or Java class; node:test h
     const nothing = readReports(reportDir({ 'junit.xml': NODE_NOTHING_RAN }), { root, testFiles: ['test/greet.test.mjs'] });
     assert.deepEqual([nothing.summary.tests, nothing.summary.passed, nothing.cases[0].fileLevel], [0, 0, true],
       'a whole file reported as one case is no test');
+    const n24 = readReports(reportDir({ 'j.xml': NODE24.replaceAll('ROOT', root) }), { root, testFiles: ['test/greet.test.mjs'] });
+    assert.equal(n24.located, true, 'Node 24 names the file');
+    assert.deepEqual([n24.summary.testFilesFailed, n24.summary.testFilesPassed], [1, 0], 'other.test.mjs is not in testFiles');
+    const n24file = readReports(reportDir({ 'j.xml': NODE24_FILE.replaceAll('ROOT', root) }), { root, testFiles: ['test/greet.test.mjs'] });
+    assert.deepEqual([n24file.cases[0].fileLevel, n24file.summary.tests, n24file.summary.testFilesFailed], [true, 0, 1],
+      'a whole file that failed to load is a failure from testFiles, but no test');
     const empty = readReports(reportDir({}), { root, testFiles: [] });
     assert.deepEqual([empty.files, empty.sha256], [[], null]);
   } finally {
@@ -135,7 +152,7 @@ test('vacuous green: a filter that matches nothing passes, and is not green', ()
   write('src/greet.mjs', "export const greet = () => 'wrong';\n");
   r = hangar(dir, 'green', PLAN, 'T1');
   assert.equal(r.status, 1, r.stderr);
-  assert.match(r.stderr, /green NOT proven: the report shows no test that ran and passed \(0 test\(s\), 0 skipped\): the command ran nothing/);
+  assert.match(r.stderr, /green NOT proven: the report shows no test (from testFiles )?that ran and passed \(0 test\(s\), 0 skipped\): the command ran nothing/);
   const green = lastEvent(dir, 'green');
   assert.equal(green.exitCode, 0, 'the command itself passed');
   assert.equal(green.report.tests, 0);

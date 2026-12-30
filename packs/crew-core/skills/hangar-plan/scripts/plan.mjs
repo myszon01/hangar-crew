@@ -234,9 +234,6 @@ function checkReport(test, kind, where, errors, warnings) {
   } else if (isStr(test.command) && !test.command.includes('{report}')) {
     errors.push(`${where}.command: must write its report into "{report}" (a fresh folder the runner makes), or set report.path`);
   }
-  if (isStr(test.command) && /--test-reporter[= ]junit\b/.test(test.command)) {
-    warnings.push(`${where}: node:test's JUnit report names no file or class, so tests cannot be traced to testFiles; only the match of red's failing tests at green guards against a run that tests nothing. Keep the command to the task's own test files`);
-  }
 }
 
 export function limits(plan) {

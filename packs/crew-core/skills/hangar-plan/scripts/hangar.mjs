@@ -169,7 +169,7 @@ async function runTest(ctx, task, phase) {
   const testFiles = treeFiles(ctx.root, out.run.after).filter((f) => matches(f, task.testFiles ?? []));
   const read = readReports(report.dir, { root: ctx.root, cwd: path.join(ctx.root, task.test.cwd ?? '.'), testFiles });
   read.unreadable.forEach((u) => note(`warning: report ${u}`));
-  if (read.cases.length && !read.located) note('warning: the report names no file or class (node:test does this), so its tests are matched to red\'s by name only');
+  if (read.cases.length && !read.located) note('warning: the report names no file or class (node:test before Node 24 does this), so its tests cannot be traced to testFiles and are matched to red\'s by name only');
   out.run.report = read.files.length
     ? { files: read.files.length, sha256: read.sha256, ...read.summary }
     : { files: 0 };

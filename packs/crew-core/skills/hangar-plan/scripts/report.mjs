@@ -74,7 +74,8 @@ const looksLikePath = (s) => /[\\/]/.test(s) || /\.(m?[jt]sx?|cjs|cts|mts|java|k
  * Read a run's reports and say what ran. `testFiles` are the real paths (relative to the project root) of the
  * task's test files; `root` and `cwd` place the paths a report names. A case **maps** to the tests when its
  * file, its suite's file or name, or its class names one of them. A **file-level** case (node:test names a
- * whole file when it could not run its tests) maps to a file but is no test of its own.
+ * whole file when it could not run its tests) maps to a file but is no test of its own. node:test before
+ * Node 24 names no file at all (`classname="test"`); from Node 24 every case has a `file`.
  */
 export function readReports(dir, { root, cwd = root, testFiles }) {
   const files = reportFiles(dir);
@@ -103,7 +104,10 @@ export function readReports(dir, { root, cwd = root, testFiles }) {
     const where = [c.file, ...c.suiteFiles, ...c.suites, c.classname].filter(Boolean);
     if (where.some((w) => looksLikePath(w) || isClassName(w))) located = true;
     c.maps = Boolean(where.map(pathHit).find(Boolean) ?? classHit(c.classname));
-    c.fileLevel = Boolean(pathHit(c.name)) && !c.file && !c.suiteFiles.length;
+    // node:test names a whole file as one case when it could not load it or ran no test in it; from Node 24
+    // that case also carries the same file in its `file` attribute.
+    const named = pathHit(c.name);
+    c.fileLevel = Boolean(named) && (!c.file || pathHit(c.file) === named) && !c.suiteFiles.length;
     if (c.fileLevel) c.maps = true;
   }
   const count = (pred) => cases.filter(pred).length;

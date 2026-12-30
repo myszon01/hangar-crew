@@ -116,8 +116,8 @@ These gaps belong in agentic-bundle, not in workarounds here; they are tracked t
 - **Test reports come from the run itself.** Red and green read the JUnit report the test command writes, so
   they catch a filter that runs nothing or a command that fails for the wrong reason. They cannot stop code
   under test from writing a fake report into the report folder; the reviewer sees the counts next to the run
-  log, which would not match. node:test's report names no file, so there tests are matched by name between
-  red and green only.
+  log, which would not match. node:test before Node 24 names no file in its report, so there tests are
+  matched by name between red and green only.
 - **`hangar.mjs` is not a security boundary.** The terminal check on `approve` and `intervene`, the hash
   chain and the head file make accidents and casual edits visible; an agent that runs shell commands as you
   can still get around them.

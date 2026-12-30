@@ -40,7 +40,7 @@ Every code task also writes a **JUnit report** into `{report}`, so the runner ca
 |--------|--------------------|
 | vitest | `--reporter=default --reporter=junit --outputFile.junit="{report}/junit.xml"` |
 | jest | `--reporters=default --reporters=jest-junit`, with `JEST_JUNIT_OUTPUT_DIR="{report}" JEST_JUNIT_ADD_FILE_ATTRIBUTE=true` before it, and only if the project already has `jest-junit` (adding it is a person's decision) |
-| node:test | `--test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination="{report}/junit.xml"` (its report names no file, so keep the command to the task's own test files) |
+| node:test | `--test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination="{report}/junit.xml"` (before Node 24 its report names no file, so keep the command to the task's own test files) |
 | mocha | `--reporter mocha-junit-reporter --reporter-options mochaFile="{report}/junit.xml"`, if the project has it |
 
 **Never run a bare `npx`**: when the package is not installed it downloads and
