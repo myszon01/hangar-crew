@@ -102,10 +102,16 @@ These gaps belong in agentic-bundle, not in workarounds here; they are tracked t
   chain and the head file make accidents and casual edits visible; an agent that runs shell commands as you
   can still get around them.
 - **Losing the head file.** `.hangar/runs/<plan-id>.head.json` belongs with its log: commit, copy or delete
-  the two together. If it is lost, the log is refused, and there is no repair command yet. A later
-  `hangar.mjs repair-head` will need a terminal and record an event.
+  the two together. If it is lost, the log is refused until a person runs `hangar.mjs repair-head` in a
+  terminal, which rewrites it from the intact log and records a `repair` event.
+- **Pinned snapshots.** Snapshot trees are kept under `refs/hangar/<plan-id>/` until the plan's checks pass.
+  For a plan you abandon, run `hangar.mjs release <plan>`.
 - **Speed.** Every snapshot hashes every file that is not ignored, twice per run. That is fine for small and
-  medium repositories but slow in very large ones; reusing git's stat cache safely is later work.
+  medium repositories but slow in very large ones. A cache would have to be one an agent cannot fool: reusing
+  a stored hash only when size, inode, mtime and ctime all match, and ctime is safely older than the cache
+  (git's racy-file rule), since ctime cannot be set back without changing the clock. Not built yet.
+- **Live agents.** `/build` has been run end to end with the roles as subagents, but not yet in a Claude Code
+  session that loads `.claude/agents` and enforces their tool lists itself. Per-task worktrees are not built.
 - **Rework red** accepts any change to the tests, including a weaker one. The reviewer catches that: its brief
   shows the test changes since its last review, next to the diff from the task's start.
 - **Run output.** Files a run creates that are new and outside the write set are left out of the scope

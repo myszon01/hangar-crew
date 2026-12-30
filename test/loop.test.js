@@ -239,10 +239,13 @@ test('files the test run writes are reported and left out; replies saved under .
   toGreen(dir, write);
   let r = hangar(dir, 'green', PLAN, 'T1');
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stderr, /the run wrote report\.txt: .*add them to \.gitignore/);
+  assert.match(r.stderr, /the run wrote report\.txt: .*add it to \.gitignore/);
   const [main, output] = hangar(dir, 'brief', PLAN, 'T1', '--role', 'reviewer').stdout.split('## Files the test runs wrote');
   assert.doesNotMatch(main, /\+\+\+ b\/report\.txt/, 'not in the task diff');
   assert.match(output, /\+\+\+ b\/report\.txt/, 'but shown to the reviewer, with its content');
+  const lastGreen = events(dir).filter((e) => e.type === 'green').at(-1);
+  assert.match(output, new RegExp(`\\+${readFileSync(path.join(dir, 'report.txt'), 'utf8')}`), 'as the last run left it');
+  assert.notEqual(lastGreen.after, lastGreen.tree);
   // A reply saved in the checkout changes the tree; the refusal says where replies go.
   write('v.md', CHANGES);
   r = hangar(dir, 'review', PLAN, 'T1', 'v.md');
@@ -356,4 +359,28 @@ test('check warns about a link that leads outside the project', { skip: process.
   const r = hangar(dir, 'check', PLAN);
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stderr, /outside is a link that leads outside the project/);
+});
+
+test('a run that creates a config file the test runner loads by itself is a change to the tests', () => {
+  const plan = demoPlan();
+  plan.tasks[0].test.command = 'node -e "require(\'fs\').writeFileSync(\'conftest.py\', \'\')" && node --test test/greet.test.mjs';
+  const { dir, write } = setup(plan);
+  hangar(dir, 'start', PLAN, 'T1');
+  write('test/greet.test.mjs', GREET_TEST);
+  const r = hangar(dir, 'red', PLAN, 'T1');
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /the test run itself rewrote conftest\.py/);
+});
+
+test('release drops a plan\'s pinned snapshots; repair-head needs a person at a terminal', () => {
+  const { dir, git } = setup();
+  hangar(dir, 'start', PLAN, 'T1');
+  assert.notEqual(git('for-each-ref', 'refs/hangar/greeting/'), '');
+  const r = hangar(dir, 'release', PLAN);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /released 1 pinned snapshot/);
+  assert.equal(git('for-each-ref', 'refs/hangar/greeting/'), '');
+  const repair = hangar(dir, 'repair-head', PLAN, '--by', 'agent');
+  assert.equal(repair.status, 2);
+  assert.match(repair.stderr, /interactive terminal/);
 });

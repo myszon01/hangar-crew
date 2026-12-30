@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { hostname, tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { taskDigest } from '../packs/crew-core/skills/hangar-plan/scripts/plan.mjs';
-import { appendEvent, checkResponse, readEvents, readyTasks, reduce, runStatus } from '../packs/crew-core/skills/hangar-plan/scripts/runlog.mjs';
+import { appendEvent, checkResponse, headPath, readEvents, readyTasks, reduce, repairHead, runStatus } from '../packs/crew-core/skills/hangar-plan/scripts/runlog.mjs';
 import { SCRIPTS, demoPlan } from './helpers.js';
 
 const plan = demoPlan();
@@ -122,9 +122,35 @@ test('a lock left by a runner that is gone is taken over; a live holder is not r
   try {
     const log = path.join(dir, 'p.jsonl');
     const dead = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' }).stdout;
-    writeFileSync(`${log}.lock`, `${dead} some-nonce`);
+    writeFileSync(`${log}.lock`, `${dead} ${hostname()} some-nonce`);
     assert.equal(appendEvent(log, { type: 'check', name: 'n' }).seq, 1);
+    // Another host's lock is never judged by its pid, only by its age.
+    writeFileSync(`${log}.lock`, `${dead} some-other-host some-nonce`);
+    utimesSync(`${log}.lock`, new Date(Date.now() - 120000), new Date(Date.now() - 120000));
+    assert.equal(appendEvent(log, { type: 'check', name: 'n' }).seq, 2);
     assert.equal(existsSync(`${log}.lock`), false, 'released');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('repairHead rewrites a lost head from an intact chain and records who did it', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'hangar-repair-'));
+  try {
+    const log = path.join(dir, 'p.jsonl');
+    appendEvent(log, { type: 'check', name: 'a' });
+    appendEvent(log, { type: 'check', name: 'b' });
+    rmSync(headPath(log));
+    assert.throws(() => readEvents(log), /does not match/);
+    const e = repairHead(log, { by: 'founder', summary: 'head lost in a copy' });
+    assert.equal(e.type, 'repair');
+    assert.equal(e.previousHead, null);
+    const events = readEvents(log);
+    assert.equal(events.length, 3);
+    assert.deepEqual(reduce(plan, events).problems, []);
+    // A broken chain is not repaired.
+    writeFileSync(log, readFileSync(log, 'utf8').replace('"name":"a"', '"name":"x"'));
+    assert.throws(() => repairHead(log, { by: 'founder', summary: 's' }), /the log was edited/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
