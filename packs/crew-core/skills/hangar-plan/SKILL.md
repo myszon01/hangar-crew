@@ -32,8 +32,8 @@ The essentials:
 | for | commands |
 |-----|----------|
 | anyone | `check`, `status [--json]`, `next`, `brief --role`, `diff`, `verdict` |
-| the runner (`/build`, Agent Hangar) | `start`, `red`, `green [--response]`, `review`, `escalate`, `child`, `checks` |
-| a person, in a terminal | `approve`, `intervene` |
+| the runner (`/build`, Agent Hangar) | `start`, `red`, `green [--response]`, `review`, `escalate`, `child`, `checks`, `release` |
+| a person, in a terminal | `approve`, `intervene`, `repair-head` |
 
 Exit codes: 0 proven or approved, 1 not proven or changes requested, 2 usage or plan error (nothing
 recorded), 3 the task was escalated.

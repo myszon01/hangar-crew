@@ -1,6 +1,6 @@
 # Hangar plan format
 
-**Format id:** `hangar-plan/1` · **Document version:** 1.0 (2026-12-30) · **Status:** draft until the first
+**Format id:** `hangar-plan/1` · **Document version:** 1.1 (2026-12-30) · **Status:** draft until the first
 Hangar Crew release
 
 This is the one plan and roadmap format used by Hangar Crew's `/plan` and `/build` commands and by Agent
@@ -79,6 +79,7 @@ Context, evidence and risks for the reviewer go here, in prose.
 | `decisions` | Decision[] | no | Choices and assumptions ([§2.2](#22-decision)). |
 | `checks` | Check[] | no | Commands run once every task is done or skipped, e.g. the whole test suite or a linter. Names MUST be unique. |
 | `limits` | Limits | no | [§2.3](#23-limits). |
+| `outputs` | path or glob[] | no | Files the test and check runs may write without that counting as a change (reports, caches), besides the defaults in [§4.4](#44-running-a-command). Since 1.1. |
 | `approval` | Approval | only when `approved` | [§6](#6-approval). |
 | `history` | HistoryEntry[] | no | One entry per earlier revision ([§10](#10-replanning)). |
 | `tasks` | Task[] | yes | At least one, in the order a person should read them. Run order comes from `dependsOn`. |
@@ -217,15 +218,16 @@ system's language, and a test may print anything.
 
 The runner takes a snapshot before and after every run. Files that differ are what the run **wrote**: the
 event lists them in `wrote`, and the runner tells the person to add them to `.gitignore`. A task's **run
-output** is the files its own runs wrote since it last started that
+output** is the files its own runs wrote since it last started that match an **output glob** and neither its
+`files` nor its `testFiles`. The output globs are `coverage/**`, `**/*.lcov`, `junit/**/*.xml`, `**/*.log`
+and the plan's `outputs`. Files `.gitignore` hides are never seen at all, so ignoring real output works too.
 
-- did not exist when the plan's first task started, and
-- match neither its `files` nor its `testFiles`.
-
-Only run output is left out of the scope conditions. Anything else a run writes counts as a change like any
-other: a run that rewrites a file matching `testFiles` (code that replaces its own tests) is `tests-changed` at
-once, and a run that rewrites an existing file outside the write set is out of scope. The reviewer always sees
-the run output, with its content diff, in a section of its own.
+Only run output is left out of the scope conditions. Anything else a run writes changes what the tests do, so
+it counts as a change to the tests: a green run that writes it is `tests-changed` at once, and a red run that
+writes it proves nothing. This is an allowlist on purpose: a test runner can be taken over by many files (a
+`GNUmakefile`, a `conftest.py`, a `TestMain` in a new `*_test.go`, a workspace or config file), and no list of
+them is complete. The reviewer always sees the run output, with its content as the last run left it (the
+event's `after` tree), in a section of its own.
 
 ### 4.5 Review
 
@@ -356,17 +358,23 @@ nothing more: not to commit, push, merge, publish or change security settings.
 edited. Readers MUST refuse a log whose `seq` or `prev` chain is broken.
 
 - **One writer at a time.** A runner appends only while it holds `<plan-id>.jsonl.lock`, created exclusively,
-  holding `<pid> <nonce>`. A waiter takes the lock over only when that process no longer exists (or the lock
-  is empty and older than 30 s), after checking the lock is still the one it read; a holder removes only its
-  own lock.
+  holding `<pid> <host> <nonce>`. A waiter takes the lock over only when it is stale: on the same host, its
+  process no longer exists; on any host, it is older than 60 s. The takeover renames the lock away, which only
+  one waiter can win. A waiter that finds it renamed a lock other than the one it judged stale puts it back
+  by creating the lock again exclusively with that content; if it cannot (a new lock is already there), it
+  stops with an error and deletes nothing. A holder removes only its own lock.
 - **Unfinished lines.** A last line without a line end is a write that did not finish. Readers ignore it, and
   the next append truncates it first.
 - **Line ends.** Readers accept `\n` and `\r\n`; `prev` hashes the line without its line end. Repositories
   that commit run logs mark them `*.jsonl -text` in `.gitattributes`.
 - **The head.** After each append the runner writes `<plan-id>.head.json`, `{"seq": <n>, "hash":
-  "sha256:<hex>"}` for the last line. Readers MUST refuse a log whose last line does not match the head, or
-  matches the line before it only (a runner stopped between the two writes). This finds a removed or edited
-  last line, which the chain alone cannot.
+  "sha256:<hex>"}` for the last line. Readers MUST refuse a log whose last line does not match the head;
+  they accept a head one line behind, which a runner stopped between the two writes leaves. This finds a
+  removed or edited last line, which the chain alone cannot. Commit, copy or delete a log and its head
+  together. If the head is lost, a person can rewrite it from the log (`hangar.mjs repair-head`, which needs
+  a terminal and still checks the chain); the runner then records a `repair` event. A repair whose
+  `previousHead` recorded its own `seq` or a later one replaced a head that showed removed events: readers
+  MUST report it as a problem, and the run is `blocked` until a person decides (replan, or start again).
 
 ### 7.1 Common fields
 
@@ -390,12 +398,13 @@ files can write consistent ones. Hooks and Agent Hangar watch this one file to f
 | type | fields | meaning |
 |------|--------|---------|
 | `start` | `tree`, `assignees`?, `worktree`? | The task started. `tree` is the base (`null` for plan tasks). `assignees` maps `tester`/`owner`/`reviewer` to `{ agent, model? }`; `worktree` is `{ path, branch?, base }` when the runner gave the task its own worktree. |
-| `red`, `green` | `attempt`, `tree`, `command`, `cwd`, `exitCode`, `timedOut`, `durationMs`, `log`, `wrote`, `changed`, `outOfScope`, `proven`, `summary`?, `notFound`?, `error`? | One test run. `tree` is the snapshot just before the run; `wrote` the files the run itself wrote. `red` adds `testFilesChanged` and, when proven in rework by a test change alone, `rework: true`; `green` adds `testsChanged` and, after a review, `response`. `exitCode` is `null` on a timeout or when the command did not run (`notFound: true` when its program is not installed). |
+| `red`, `green` | `attempt`, `tree`, `command`, `cwd`, `exitCode`, `timedOut`, `durationMs`, `log`, `wrote`, `after`, `changed`, `outOfScope`, `proven`, `summary`?, `notFound`?, `error`? | One test run. `tree` is the snapshot just before the run, `after` the one just after it (since 1.1), and `wrote` the files that differ between the two. `red` adds `testFilesChanged` and, when proven in rework by a test change alone, `rework: true`; `green` adds `testsChanged` and, after a review, `response`. `exitCode` is `null` on a timeout or when the command did not run (`notFound: true` when its program is not installed). |
 | `review` | `round`, `tree`, `verdict` | The verdict, with finding ids. |
 | `escalate` | `reason`, `summary`, `question`? | The task needs a person. `reason` is one of `rounds-exhausted`, `red-unproven`, `green-unproven`, `out-of-scope`, `tests-changed`, `role-stopped`, `check-failed`, `child-unapproved`. `question` is what the person is asked to decide. |
 | `intervene` | `intervention` | A person's decision on an escalated task ([§9](#9-interventions)). |
 | `child` | `plan`, `childDigest`, `run` | A plan task settled from its child plan. |
-| `check` | `name`, `tree`, `command`, `cwd`, `exitCode`, `timedOut`, `durationMs`, `log`, `wrote`, `proven`, `reason`? | A plan-level check. |
+| `check` | `name`, `tree`, `command`, `cwd`, `exitCode`, `timedOut`, `durationMs`, `log`, `wrote`, `after`, `proven`, `reason`? | A plan-level check. |
+| `repair` | `by`, `summary`, `previousHead` | A person rewrote the head from the log (`previousHead`: the old head file's text, or `null`). No task; it changes no state. Since 1.1. |
 
 ### 7.3 Snapshots
 
@@ -408,8 +417,10 @@ hide a change, and nothing in the repository changes. Two snapshots are equal ex
 same. `changed` lists are `git diff --name-only` between two snapshots, as UTF-8 paths.
 
 Snapshot trees are reachable from no commit, so `git gc` would prune them (after two weeks by default) while
-a plan is paused. The runner pins every tree it records under `refs/hangar/<plan-id>/<seq>` and deletes the
-plan's refs once its checks pass.
+a plan is paused. The runner pins every tree it records under `refs/hangar/<plan-id>/<seq>` (and
+`<seq>-after`) and deletes the plan's refs once its checks pass. `hangar.mjs release <plan>` drops them for an
+abandoned plan; for a plan that may still run, only a person may release them (at a terminal), since its
+diffs break once git gc runs.
 
 A change made through a symbolic link that leads outside the project is not seen (the snapshot holds the link,
 not what it points to); `hangar.mjs check` warns about such links.
@@ -590,6 +601,13 @@ Rollback: revert the branch; nothing is migrated.
 - Other tools put their own data in fields whose names start with `x-`, on the plan or on a task.
 
 ## Changelog
+
+- **1.1** (2026-12-30): additive. Run events record `after`, the snapshot just after the run; the reviewer's
+  run-output diff uses it. New plan field `outputs`: run output is now an allowlist (default output globs plus
+  `outputs`), and anything else a run writes is a change to the tests. New event type `repair` (a person
+  rewrote a lost head); a repair that hides removed events blocks the run. Lock takeover is by rename, with a
+  put-back that never deletes a live lock, and a pid is judged only on its own host. `hangar.mjs release`
+  (a person's decision unless the plan is done or abandoned) and `repair-head`.
 
 - **1.0** (2026-12-30, unreleased): first version. Before release, after review: snapshots are built from the
   bytes on disk; files the runs write are left out of the scope checks; a test change alone proves red in

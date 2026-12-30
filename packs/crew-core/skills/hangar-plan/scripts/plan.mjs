@@ -35,7 +35,7 @@ const DIGEST = /^sha256:[0-9a-f]{64}$/;
 const KINDS = ['code', 'change', 'plan'];
 
 const PLAN_FIELDS = ['format', 'id', 'title', 'status', 'revision', 'goal', 'nonGoals', 'packs', 'decisions',
-  'checks', 'limits', 'approval', 'history', 'tasks'];
+  'checks', 'limits', 'outputs', 'approval', 'history', 'tasks'];
 const TASK_FIELDS = ['id', 'title', 'kind', 'owner', 'tester', 'reviewer', 'description', 'files', 'testFiles',
   'dependsOn', 'acceptance', 'test', 'plan', 'splitFrom'];
 const CHECK_FIELDS = ['command', 'cwd', 'name', 'timeoutSeconds'];
@@ -210,6 +210,11 @@ export function checkPlan(plan, { packs = [] } = {}) {
   }
   if (plan.packs !== undefined && Array.isArray(plan.packs) && !plan.packs.includes('crew-core')) {
     errors.push('packs: must include "crew-core" (it provides the planner, tester and reviewer)');
+  }
+
+  if (plan.outputs !== undefined) {
+    if (!Array.isArray(plan.outputs)) errors.push('outputs: array of paths or globs');
+    else plan.outputs.forEach((f, j) => checkPath(f, `outputs[${j}]`, errors));
   }
 
   if (plan.limits !== undefined) {

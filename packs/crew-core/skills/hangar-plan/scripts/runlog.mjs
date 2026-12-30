@@ -5,10 +5,11 @@ import {
   appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, truncateSync, writeFileSync, writeSync,
 } from 'node:fs';
 import { randomUUID } from 'node:crypto';
+import { hostname } from 'node:os';
 import path from 'node:path';
 import { isObj, limits, sha256, taskDigest } from './plan.mjs';
 
-export const EVENT_TYPES = ['start', 'red', 'green', 'review', 'escalate', 'intervene', 'child', 'check'];
+export const EVENT_TYPES = ['start', 'red', 'green', 'review', 'escalate', 'intervene', 'child', 'check', 'repair'];
 export const TASK_STATUS = ['pending', 'started', 'red', 'green', 'rework', 'done', 'escalated', 'skipped'];
 export const REASONS = ['rounds-exhausted', 'red-unproven', 'green-unproven', 'out-of-scope', 'tests-changed',
   'role-stopped', 'check-failed', 'child-unapproved'];
@@ -34,8 +35,8 @@ function readLines(file) {
  * head file (<plan-id>.head.json) the number and hash of the last line, so an edited, reordered or removed line
  * is found. The result has `partial: true` when an unfinished last line was left out.
  */
-export function readEvents(file) {
-  const head = existsSync(headPath(file)) ? JSON.parse(readFileSync(headPath(file), 'utf8')) : null;
+export function readEvents(file, { checkHead = true } = {}) {
+  const head = !checkHead ? null : existsSync(headPath(file)) ? JSON.parse(readFileSync(headPath(file), 'utf8')) : null;
   if (!existsSync(file)) {
     if (head?.seq > 0) throw new Error(`${file}: the log is missing; ${headPath(file)} says it had ${head.seq} event(s)`);
     return [];
@@ -57,8 +58,8 @@ export function readEvents(file) {
   });
   const n = events.length;
   // The head may lag by one line: a run stopped between writing the line and the head.
-  const headOk = head ? (head.seq === n && head.hash === hashes[n - 1]) || (head.seq === n - 1 && head.hash === hashes[n - 2])
-    : n <= 1;
+  const headOk = !checkHead || (head ? (head.seq === n && head.hash === hashes[n - 1]) || (head.seq === n - 1 && head.hash === hashes[n - 2])
+    : n <= 1);
   if (!headOk) {
     throw new Error(head && head.seq > n
       ? `${file}: the log ends at #${n} but ${headPath(file)} says #${head.seq}: events were removed`
@@ -81,14 +82,16 @@ const alive = (pid) => {
 };
 
 /**
- * Run fn while holding <log>.lock, so two runners never append at once. The lock holds "<pid> <nonce>". A
- * waiter takes over a lock only when its process is gone (or the lock is empty and old), and checks the lock is
- * still the one it saw before removing it; the holder removes only its own lock.
+ * Run fn while holding <log>.lock, so two runners never append at once. The lock holds "<pid> <host> <nonce>".
+ * A waiter takes over a lock only when it is stale: its process is gone (same host only, since a pid means
+ * nothing across hosts or containers), or it is older than 60 s, far longer than any append. The takeover is
+ * a rename, which only one waiter can win; if what it renamed is not the lock it judged stale, it puts it back.
+ * A holder removes only its own lock.
  */
 function withLock(file, fn) {
   mkdirSync(path.dirname(file), { recursive: true });
   const lock = `${file}.lock`;
-  const mine = `${process.pid} ${randomUUID()}`;
+  const mine = `${process.pid} ${hostname()} ${randomUUID()}`;
   for (let waited = 0; ; waited += 25) {
     try {
       const fd = openSync(lock, 'wx');
@@ -98,12 +101,11 @@ function withLock(file, fn) {
     } catch (e) {
       if (e.code !== 'EEXIST') throw e;
       const seen = readLock(lock);
-      const pid = Number(seen?.split(' ')[0]);
-      let old = false;
-      try { old = Date.now() - statSync(lock).mtimeMs > 30000; } catch { /* gone */ }
-      const stale = seen !== null && (Number.isInteger(pid) && pid > 0 ? !alive(pid) : old);
-      if (stale && readLock(lock) === seen) rmSync(lock, { force: true });
-      else if (waited > 15000) throw new Error(`${lock}: another hangar.mjs (${seen ?? '?'}) is writing the log; try again`);
+      if (seen !== null && stale(lock, seen)) {
+        takeOver(lock, seen);
+        continue;
+      }
+      if (waited > 15000) throw new Error(`${lock}: another hangar.mjs (${seen ?? '?'}) is writing the log; try again`);
       sleep(25);
     }
   }
@@ -114,28 +116,80 @@ function withLock(file, fn) {
   }
 }
 
+/**
+ * Remove a stale lock. It is renamed to a unique name first, which only one waiter can win. If the renamed file
+ * is not the lock that was judged stale (a runner took the lock in between), it is put back by creating the lock
+ * again exclusively with its content; a lock that cannot be put back is never deleted: that is an error.
+ */
+export function takeOver(lock, seen) {
+  const moved = `${lock}.${randomUUID()}`;
+  try {
+    renameSync(lock, moved);
+  } catch {
+    return false; // another waiter took it over first, or the holder released it
+  }
+  const got = readLock(moved);
+  if (got === seen) {
+    rmSync(moved, { force: true });
+    return true;
+  }
+  try {
+    const fd = openSync(lock, 'wx');
+    writeSync(fd, got ?? '');
+    closeSync(fd);
+    rmSync(moved, { force: true });
+  } catch {
+    throw new Error(`${lock}: two runners raced for the lock and the live one could not be put back (it is in ${moved}). Stop every runner of this plan, remove both files, and run the step again.`);
+  }
+  return false;
+}
+
+function stale(lock, seen) {
+  const [pid, host] = seen.split(' ');
+  let age = 0;
+  try { age = Date.now() - statSync(lock).mtimeMs; } catch { return false; }
+  if (age > 60000) return true;
+  return host === hostname() && Number(pid) > 0 && !alive(Number(pid));
+}
+
 /** Append one event; sets v, seq, at and prev, and moves the head. */
 export function appendEvent(file, event) {
+  return withLock(file, () => appendLocked(file, event));
+}
+
+function appendLocked(file, event) {
+  if (existsSync(file)) {
+    const { complete, partial } = readLines(file);
+    if (partial) truncateSync(file, complete); // drop the line a stopped run left unfinished
+  }
+  const events = readEvents(file);
+  const last = events.length ? readLines(file).lines.at(-1) : null;
+  const full = {
+    v: 1,
+    seq: events.length + 1,
+    at: new Date().toISOString().replace(/\.\d+Z$/, 'Z'),
+    ...event,
+    prev: last === null ? null : sha256(last),
+  };
+  const line = JSON.stringify(full);
+  appendFileSync(file, `${line}\n`);
+  const tmp = `${headPath(file)}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify({ seq: full.seq, hash: sha256(line) })}\n`);
+  renameSync(tmp, headPath(file));
+  return full;
+}
+
+/**
+ * Rewrite a lost or wrong head from the log as it is, then record a `repair` event. The chain is still checked;
+ * only the head check is skipped. A person decides this (hangar.mjs repair-head needs a terminal).
+ */
+export function repairHead(file, { by, summary }) {
   return withLock(file, () => {
-    if (existsSync(file)) {
-      const { complete, partial } = readLines(file);
-      if (partial) truncateSync(file, complete); // drop the line a stopped run left unfinished
-    }
-    const events = readEvents(file);
-    const last = events.length ? readLines(file).lines.at(-1) : null;
-    const full = {
-      v: 1,
-      seq: events.length + 1,
-      at: new Date().toISOString().replace(/\.\d+Z$/, 'Z'),
-      ...event,
-      prev: last === null ? null : sha256(last),
-    };
-    const line = JSON.stringify(full);
-    appendFileSync(file, `${line}\n`);
-    const tmp = `${headPath(file)}.tmp`;
-    writeFileSync(tmp, `${JSON.stringify({ seq: full.seq, hash: sha256(line) })}\n`);
-    renameSync(tmp, headPath(file));
-    return full;
+    readEvents(file, { checkHead: false });
+    const previousHead = existsSync(headPath(file)) ? readFileSync(headPath(file), 'utf8').trim() : null;
+    const { lines } = readLines(file);
+    writeFileSync(headPath(file), `${JSON.stringify({ seq: lines.length, hash: sha256(lines.at(-1)) })}\n`);
+    return appendLocked(file, { type: 'repair', by, summary, previousHead });
   });
 }
 
@@ -227,9 +281,20 @@ export function reduce(plan, events) {
   const tasks = new Map(plan.tasks.map((t) => [t.id, freshTask(t)]));
   const checks = new Map();
   const problems = [];
+  const removed = [];
   let lastTaskEventSeq = 0;
 
   for (const e of events) {
+    if (e.type === 'repair') {
+      // A head that recorded this seq or a later one means the repair papered over removed events.
+      let old = null;
+      try { old = JSON.parse(e.previousHead ?? 'null'); } catch { /* unreadable: unknown */ }
+      if (old && Number.isInteger(old.seq) && old.seq >= e.seq) {
+        removed.push({ seq: e.seq, by: e.by, headSeq: old.seq });
+        problems.push(`#${e.seq} repair by ${e.by}: the old head recorded #${old.seq}, so event(s) #${e.seq}–#${old.seq} were removed before the repair; a person must decide how the run goes on`);
+      }
+      continue;
+    }
     if (e.type === 'check') {
       checks.set(e.name, { ...e, afterTasks: lastTaskEventSeq });
       continue;
@@ -318,7 +383,7 @@ export function reduce(plan, events) {
       s.status = 'escalated';
     }
   }
-  return { tasks, checks, problems, lastTaskSeq: lastTaskEventSeq };
+  return { tasks, checks, problems, removed, lastTaskSeq: lastTaskEventSeq };
 }
 
 /** Pending tasks whose dependencies are all done, in plan order. */
@@ -329,7 +394,8 @@ export function readyTasks(plan, tasks) {
 }
 
 /** not-started | in-progress | blocked | checks | done ("checks": every task finished, plan checks not yet passed). */
-export function runStatus(plan, { tasks, checks, lastTaskSeq }) {
+export function runStatus(plan, { tasks, checks, lastTaskSeq, removed = [] }) {
+  if (removed.length) return 'blocked';
   const all = [...tasks.values()];
   if (all.every((s) => s.status === 'pending')) return 'not-started';
   if (all.every((s) => ['done', 'skipped'].includes(s.status))) {
