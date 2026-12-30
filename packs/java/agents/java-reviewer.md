@@ -27,6 +27,8 @@ Read the `java-conventions` skill, then the diff and the code around it.
 - **Tests.** `@Disabled`, assumptions that skip, assertions that cannot fail, mocks of the class under test,
   time- or order-dependent tests, and a red that failed on compiling something other than a brand-new class
   or method.
+- **Runs that ran nothing.** A Maven method filter (`-Dtest=Class#method`) that matches nothing passes with
+  `Tests run: 0`; check that the red and green output show the new tests actually ran.
 - **Project fit.** A newer Java version's features, a different build tool, edits to build files or
   analysis config outside the write set.
 

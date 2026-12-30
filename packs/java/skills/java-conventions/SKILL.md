@@ -28,7 +28,7 @@ One test class or one method, non-interactive, exit code 0 only when the tests p
 
 | build | one class | one method |
 |-------|-----------|------------|
-| Maven | `./mvnw -q -B -o test -Dtest=GreeterTest -Dsurefire.failIfNoSpecifiedTests=true` | `-Dtest='GreeterTest#greetsByName'` |
+| Maven | `./mvnw -q -B -o test -Dtest=GreeterTest -Dsurefire.failIfNoSpecifiedTests=true` | `-Dtest='GreeterTest#greetsByName'` (see below: prefer the class) |
 | Maven, one module | add `-pl core -am` | |
 | Gradle | `./gradlew test --offline --console=plain --tests 'com.example.GreeterTest'` | `--tests 'com.example.GreeterTest.greetsByName'` |
 | Gradle, one module | `./gradlew :core:test --offline …` | |
@@ -38,8 +38,11 @@ One test class or one method, non-interactive, exit code 0 only when the tests p
   local cache is cold, a person primes it once (`./mvnw dependency:go-offline`, `./gradlew build`). Never
   add repositories or plugins to make a run work.
 - Batch mode: `-B` (Maven) and `--console=plain` (Gradle) keep output readable and the run non-interactive.
-- A filter that matches nothing must fail: keep `-Dsurefire.failIfNoSpecifiedTests=true` (Maven, the default
-  in recent Surefire) and never pass `-DskipTests`, `-Dmaven.test.skip`, `-x test`, `-Dmaven.test.failure.ignore`,
+- A filter that matches nothing must fail. Gradle fails on its own ("No tests found for given includes").
+  Maven fails only for a **class** filter, with `-Dsurefire.failIfNoSpecifiedTests=true`: a method filter
+  (`Class#method`) whose method does not exist prints `Tests run: 0` and exits 0. So for Maven, filter by class in
+  `test.command`, and if a method filter is needed, check that the output shows `Tests run:` above 0. Never
+  pass `-DskipTests`, `-Dmaven.test.skip`, `-x test`, `-Dmaven.test.failure.ignore`,
   `--continue` or `testFailureIgnore`.
 - Gradle may report a test task as `UP-TO-DATE` or `FROM-CACHE` without running it. For red and green add
   `--rerun` (Gradle 7.6+: `./gradlew test --rerun --tests …`), or `--rerun-tasks` on older Gradle.
