@@ -323,7 +323,9 @@ run. Before every run the runner gives it an empty folder:
   `.` (so never the project root, `.git`, `.hangar`, `.env` or `.venv`). The runner MUST NOT delete it or
   anything in it but the `.xml` files directly in it, and MUST refuse the run, deleting nothing, when the
   folder holds anything but report files (`*.xml`, `*.txt`, and Gradle's `binary/`), when it or one of its
-  parents is a symbolic link or not a folder, or when it resolves outside the project.
+  parents is a symbolic link or not a folder, or when it resolves outside the project. It SHOULD check the
+  folder again (same device and inode, still no link) right before it reads and deletes, and check each file
+  right before deleting it, so that a process left from an earlier run cannot swap either for a link.
 
 Every `.xml` file in the folder is read. A **test case** is a `<testcase>`; it failed with a `<failure>` or
 `<error>` child and was skipped with `<skipped>`; a case with `<skipped>` is skipped whatever else it holds
@@ -344,8 +346,10 @@ before the run, so a report left by an earlier run never counts.
 A report that names no file or class at all (node:test before Node 24 writes `classname="test"` and no
 `file`; from Node 24 every case has a `file`) cannot be traced to `testFiles`. For such a report the only
 guard against a green run that tested nothing is the match of red's failing tests by id: a filter that skips
-them leaves them missing at green, and at least one of them MUST have passed. When red failed only because a
-whole file could not load, there are no such ids, and any passing test proves green. The runner SHOULD warn
+them leaves them missing at green, and at least one of them MUST have passed. When red has no failing ids (a
+compile-only red, or a whole file that could not load), green MUST include a passing test whose name contains
+one of the task's acceptance ids (`T1.A1`), as testers name their tests; otherwise nothing shows that the
+task's own tests ran rather than other files'. The runner SHOULD warn
 when a run's report has no locations, and the command SHOULD run only the task's own test files.
 
 The event records `report`: `{ files, sha256, located, tests, passed, failed, errors, skipped,
@@ -687,7 +691,8 @@ Rollback: revert the branch; nothing is migrated.
   because the format is still a draft and no release has shipped; plans must add a report to every `code`
   task. New event fields `report`, `redKind`, `failedTests`. A `report.path` names the runner's own report
   folder; the runner deletes only the `.xml` files directly in it and refuses dot-folders, links and folders
-  holding anything else. Reports past 1,000 files or 64 MiB prove nothing.
+  holding anything else. Reports past 1,000 files or 64 MiB prove nothing. With no file or class in the
+  report and no test failing by name at red, green needs a passing test named for an acceptance id.
 
 - **1.3** (2026-12-30): additive. A writer MUST NOT name an `outputs` folder that the build or test runner
   loads files from, and `approve` flags every plan with `outputs` so the person checks it.
