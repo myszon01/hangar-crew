@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
-import { infraInvocations, infraProblem, parseHcl, scrubbedEnv } from '../packs/crew-core/skills/hangar-plan/scripts/infra-guard.mjs';
+import { commandShape, infraInvocations, infraProblem, isInfraPlan, parseHcl, scrubbedEnv } from '../packs/crew-core/skills/hangar-plan/scripts/infra-guard.mjs';
 import { approved, cleanup, demoPlan, hangar, planMarkdown, repo } from './helpers.js';
 
 after(cleanup);
@@ -144,7 +144,7 @@ test('Terraform runs without cloud credentials or Terraform variables in its env
 // A fake terraform for the runner: it writes a JUnit report from the test file's runs, failing every run
 // while the module lacks an "arn" output, and fails if any cloud credential reached it.
 const FAKE = `const fs = require('fs');
-const args = process.argv.slice(2);
+const args = process.argv.slice(2); // after ./test: the subcommand's own arguments
 const out = (args.find((a) => a.startsWith('-junit-xml=')) || '').slice(11);
 const file = (args.find((a) => a.startsWith('-filter=')) || '').slice(8);
 const leaked = Object.keys(process.env).filter((k) => /^(AWS_ACCESS|TF_VAR_)/.test(k));
@@ -155,15 +155,24 @@ console.log(leaked.length ? 'LEAKED ' + leaked.join(',') : ok ? 'pass' : 'fail')
 process.exit(ok ? 0 : 1);
 `;
 
+// "terraform" in a test repo: a copy of node under that name, called directly, which runs the script in the
+// file named for its subcommand (./test), so the command is one direct terraform call on every OS.
+const FAKE_TF = path.join('tools', process.platform === 'win32' ? 'terraform.exe' : 'terraform');
+function fakeTerraform(write, dir) {
+  write('test', FAKE);
+  mkdirSync(path.join(dir, 'tools'), { recursive: true });
+  copyFileSync(process.execPath, path.join(dir, FAKE_TF));
+}
+
 test('end to end: an apply-mode test never runs, and a guarded one runs without credentials', () => {
-  const plan = demoPlan({ checks: [{ name: 'fmt', command: 'node tools/terraform fmt -check' }] });
+  const plan = demoPlan({ checks: [{ name: 'fmt', command: `${FAKE_TF} fmt -check` }] });
   plan.tasks = [{
     id: 'T1', title: 'Bucket ARN', owner: 'developer', files: ['main.tf'], testFiles: ['tests/main.tftest.hcl'],
     acceptance: [{ id: 'T1.A1', criterion: 'outputs the ARN' }],
-    test: { command: 'node tools/terraform test -no-color -filter=tests/main.tftest.hcl -junit-xml="{report}/junit.xml"', report: { format: 'junit' } },
+    test: { command: `${FAKE_TF} test -no-color -filter=tests/main.tftest.hcl -junit-xml="{report}/junit.xml"`, report: { format: 'junit' } },
   }];
   const { dir, write, git } = repo();
-  write('tools/terraform', FAKE);
+  fakeTerraform(write, dir);
   write('main.tf', MODULE.replace(/\/\* a block comment \*\/\noutput[^\n]*\n/, ''));
   git('add', '-A'); git('commit', '-qm', 'module');
   write('.hangar/plans/greeting.md', planMarkdown(approved(plan)));
@@ -188,14 +197,14 @@ test('end to end: an apply-mode test never runs, and a guarded one runs without 
 });
 
 test('try runs a task\'s test command through the same guard and records nothing', () => {
-  const plan = demoPlan();
+  const plan = demoPlan({ checks: [{ name: 'fmt', command: `${FAKE_TF} fmt -check` }] });
   plan.tasks = [{
     id: 'T1', title: 'Bucket', owner: 'developer', files: ['main.tf'], testFiles: ['tests/main.tftest.hcl'],
     acceptance: [{ id: 'T1.A1', criterion: 'names the bucket' }],
-    test: { command: 'node tools/terraform test -filter=tests/main.tftest.hcl -junit-xml="{report}/junit.xml"', report: { format: 'junit' } },
+    test: { command: `${FAKE_TF} test -filter=tests/main.tftest.hcl -junit-xml="{report}/junit.xml"`, report: { format: 'junit' } },
   }];
   const { dir, write, git } = repo();
-  write('tools/terraform', FAKE);
+  fakeTerraform(write, dir);
   write('main.tf', MODULE);
   write('tests/main.tftest.hcl', GOOD_TEST.replace('command = plan', 'command = apply'));
   git('add', '-A'); git('commit', '-qm', 'module');
@@ -208,4 +217,73 @@ test('try runs a task\'s test command through the same guard and records nothing
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stderr, /T1 try: exit code 0; report: 1 test\(s\): 1 passed, 0 failed, 0 skipped \(not recorded\)/);
   assert.ok(!existsSync(path.join(dir, '.hangar/runs/greeting.jsonl')), 'nothing recorded');
+});
+
+test('Terraform must be called directly: no assignments, env, shells, make or renamed binaries', () => {
+  const happy = project({ 'main.tf': MODULE, 'tests/main.tftest.hcl': GOOD_TEST, 'tests/other.tftest.hcl': GOOD_TEST.replace('  command = plan\n', '') });
+  // In any plan, something in front of terraform could add flags or files the guard never saw.
+  assert.match(check(happy, `TF_CLI_ARGS_test=-filter=tests/other.tftest.hcl ${TEST}`), /must be called directly: "TF_CLI_ARGS_test=-filter=tests\/other\.tftest\.hcl" in front of it/);
+  assert.match(check(happy, `env TF_VAR_x=1 ${TEST}`), /must be called directly: "env TF_VAR_x=1"/);
+  const infra = { infra: true };
+  for (const c of [`TF_CLI_ARGS_test=-x ${TEST}`, `env ${TEST}`, `sh -c '${TEST}'`, 'make test', 'tools/tf test -filter=tests/main.tftest.hcl',
+    `${TEST} > out.txt`, `${TEST} && echo ok`, 'terraform test -filter=$FILE', 'node --test test/a.test.js']) {
+    assert.match(commandShape(c, infra), /every command must be one direct terraform or tofu call/, c);
+  }
+  assert.equal(commandShape(TEST, infra), undefined);
+  assert.equal(commandShape('/opt/tf/1.17/terraform -chdir=infra fmt -check -recursive', infra), undefined);
+  // In any other plan: a command that mentions terraform must be a direct call too; other commands are free.
+  assert.match(commandShape(`sh -c '${TEST}'`, { infra: false }), /mentions terraform or tofu but is not one direct call/);
+  assert.match(commandShape(`cd infra && ${TEST}`, { infra: false }), /mentions terraform/);
+  assert.equal(commandShape('make test', { infra: false }), undefined);
+  assert.equal(commandShape('node --test test/terraform.test.js', { infra: false }), undefined, 'a file named terraform is not a call');
+  // A plan is an infrastructure plan when it uses the terraform pack or writes Terraform files.
+  assert.equal(isInfraPlan(demoPlan()), false);
+  assert.equal(isInfraPlan(demoPlan({ packs: ['crew-core', 'terraform'] })), true);
+  const tfPlan = demoPlan();
+  tfPlan.tasks[0].testFiles = ['infra/tests/a.tftest.hcl'];
+  assert.equal(isInfraPlan(tfPlan), true);
+});
+
+test('only unaliased mocks count, test files configure no real provider, and providers = {} maps to mocks', () => {
+  const t = (testFile) => check(project({ 'main.tf': MODULE, 'tests/main.tftest.hcl': testFile }), TEST);
+  assert.match(t(GOOD_TEST.replace('mock_provider "aws" {}', 'mock_provider "aws" {\n  alias = "fake"\n}')), /does not mock "aws"/);
+  assert.match(t(`${GOOD_TEST}provider "aws" {\n  region = "us-east-1"\n}\n`), /configures a real provider \(provider "aws"\)/);
+  assert.match(t(GOOD_TEST.replace('  command = plan\n', '  command = plan\n  providers = {\n    aws = aws.real\n  }\n')), /maps aws to an aliased configuration/);
+  assert.match(t(GOOD_TEST.replace('  command = plan\n', '  command = plan\n  providers = {\n    aws = google\n  }\n')), /maps aws to google, which is not mocked/);
+  assert.equal(t(GOOD_TEST.replace('  command = plan\n', '  command = plan\n  providers = {\n    aws = aws\n  }\n')), undefined);
+});
+
+test('the plan checker and approval show what the runner will refuse in an infrastructure plan', async () => {
+  const { checkPlan } = await import('../packs/crew-core/skills/hangar-plan/scripts/plan.mjs');
+  const { approvalSummary } = await import('../packs/crew-core/skills/hangar-plan/scripts/hangar.mjs');
+  const plan = demoPlan({ packs: ['crew-core', 'terraform'], checks: [{ name: 'fmt', command: 'terraform fmt -check -recursive' }, { name: 'make', command: 'make test' }] });
+  plan.tasks = [{ ...plan.tasks[0], files: ['main.tf'], testFiles: ['tests/main.tftest.hcl'], test: { command: `${TEST.replace('"/r/junit.xml"', '"{report}/junit.xml"')}`, report: { format: 'junit' } } }];
+  const { errors } = checkPlan(plan);
+  assert.deepEqual(errors.map((e) => e.split(':')[0]), ['checks[1].command']);
+  const text = approvalSummary(plan, 'sha256:x');
+  assert.match(text, /INFRASTRUCTURE PLAN: it changes Terraform code/);
+  assert.match(text, /T1 test: .*\n {6}guarded: runs only if its test files are plan-only with every provider mocked/);
+  assert.match(text, /check fmt: .*\n {6}guarded: fmt only, without cloud credentials/);
+  assert.match(text, /check make: {2}make test\n {6}REFUSED by the runner: in a plan that changes Terraform code/);
+});
+
+test('end to end: a renamed terraform binary in an infrastructure plan is refused before anything runs', () => {
+  const plan = demoPlan({ packs: ['crew-core', 'terraform'], checks: [{ name: 'fmt', command: `${FAKE_TF} fmt -check` }] });
+  const renamed = path.join('tools', process.platform === 'win32' ? 'tf.exe' : 'tf');
+  plan.tasks = [{
+    id: 'T1', title: 'Bucket', owner: 'developer', files: ['main.tf'], testFiles: ['tests/main.tftest.hcl'],
+    acceptance: [{ id: 'T1.A1', criterion: 'names the bucket' }],
+    test: { command: `${renamed} test -filter=tests/main.tftest.hcl -junit-xml="{report}/junit.xml"`, report: { format: 'junit' } },
+  }];
+  const { dir, write, git } = repo();
+  fakeTerraform(write, dir);
+  copyFileSync(path.join(dir, FAKE_TF), path.join(dir, renamed));
+  write('main.tf', MODULE);
+  write('tests/main.tftest.hcl', GOOD_TEST.replace('  command = plan\n', ''));
+  git('add', '-A'); git('commit', '-qm', 'module');
+  write('.hangar/plans/greeting.md', planMarkdown(approved(plan)));
+  const r = hangar(dir, 'try', '.hangar/plans/greeting.md', 'T1');
+  assert.equal(r.status, 2, 'the plan itself is refused');
+  assert.match(r.stderr, /it starts with "tools.tf(\.exe)?", not terraform or tofu; wrappers, scripts and renamed binaries are not checked/);
+  assert.doesNotMatch(r.stderr, /LEAKED|^fail$/m);
 });

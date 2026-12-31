@@ -118,10 +118,11 @@ These gaps belong in agentic-bundle, not in workarounds here; they are tracked t
   under test from writing a fake report into the report folder; the reviewer sees the counts next to the run
   log, which would not match. node:test before Node 24 names no file in its report, so there tests are
   matched by name between red and green only.
-- **Terraform guard.** The runner refuses Terraform and OpenTofu commands unless they are filtered,
-  plan-only tests against mocked providers, and runs them without cloud credentials. It reads only Terraform
-  called directly in the command: a script or make target that calls it is not checked, and the cloud
-  metadata service and the network remain reachable.
+- **Terraform guard.** In a plan that changes Terraform code, the runner runs only direct `terraform` or
+  `tofu` calls (no scripts, `make`, `sh -c` or renamed binaries), refuses any that is not a filtered,
+  plan-only test against mocked providers (or `fmt`, `validate`, `version`), and runs every command without
+  cloud credentials. The cloud metadata service and the network remain reachable, and nothing stops a person
+  from running an apply-mode test by hand.
 - **`hangar.mjs` is not a security boundary.** The terminal check on `approve` and `intervene`, the hash
   chain and the head file make accidents and casual edits visible; an agent that runs shell commands as you
   can still get around them.

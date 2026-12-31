@@ -4,8 +4,9 @@
 // files and modules it would use and refuses unless every run is a plan against mocked providers. A small HCL
 // reader does that; it fails closed: anything it cannot read is refused. Zero dependencies.
 //
-// What it cannot see: Terraform started by a script, a make target or a variable (`$TF test`). The skill says
-// to call terraform directly in test commands, and the reviewer checks the plan for wrappers.
+// Wrappers would hide Terraform from it (a script, `make test`, `sh -c`, a renamed binary, `env` or a variable
+// assignment in front), so in a plan that changes Terraform code every command must be one direct terraform or
+// tofu call, and in any plan a command that mentions terraform or tofu must be one.
 
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -148,14 +149,49 @@ function words(command) {
   return out;
 }
 
+/** A plan that changes Terraform code: it uses the terraform pack, or a task writes Terraform files. */
+const INFRA_FILE = /\.(?:tf|tofu)$|\.(?:tftest|tofutest)\.hcl$|\.(?:tf|tofu|tftest)\.json$/i;
+export const isInfraPlan = (plan) => (plan.packs ?? []).includes('terraform')
+  || (plan.tasks ?? []).some((t) => [...(t.files ?? []), ...(t.testFiles ?? [])].some((f) => typeof f === 'string' && INFRA_FILE.test(f)));
+
+/** The command names terraform or tofu as a word (not as part of a name like test/terraform.test.js). */
+const MENTIONS = /(?:^|[^\w.-])(?:terraform|tofu)(?:\.exe)?(?:[^\w.-]|$)/i;
+
+/**
+ * Why a command's shape is refused, or undefined. In a plan that changes Terraform code (`infra`), and in any
+ * plan for a command that mentions terraform or tofu, the command must be exactly one direct call of it: no
+ * shell operators, redirections, substitutions, variables, assignments or wrappers, which would hide what runs.
+ */
+export function commandShape(command, { infra }) {
+  if (typeof command !== 'string') return undefined;
+  if (!infra && !MENTIONS.test(command)) return undefined;
+  const why = directProblem(command);
+  if (!why) return undefined;
+  return infra
+    ? `in a plan that changes Terraform code, every command must be one direct terraform or tofu call, so the runner can check it (${why})`
+    : `the command mentions terraform or tofu but is not one direct call of it (${why}); call it directly and alone, so the runner can check it`;
+}
+
+function directProblem(command) {
+  if (/[;&|<>`$()\n\r%]/.test(command)) return 'no shell operators, pipes, redirections, $( ), backticks or variables';
+  const ws = words(command);
+  if (!ws.length) return 'it is empty';
+  if (/^[A-Za-z_]\w*=/.test(ws[0])) return `no variable assignment (${ws[0].split('=')[0]}=…) in front of it`;
+  if (!isTool(ws[0])) return `it starts with "${ws[0]}", not terraform or tofu; wrappers, scripts and renamed binaries are not checked`;
+  return undefined;
+}
+
 const isTool = (w) => /^(?:terraform|tofu)(?:\.exe)?$/i.test(path.basename(w.replaceAll('\\', '/')));
 
 /** Every Terraform or OpenTofu invocation in a command: { tool, chdir, sub, args }. */
 export function infraInvocations(command) {
   const ws = words(command);
   const found = [];
+  let start = 0;
   for (let i = 0; i < ws.length; i++) {
+    if (OPERATORS.test(ws[i])) { start = i + 1; continue; }
     if (!isTool(ws[i])) continue;
+    const prefix = ws.slice(start, i);
     let j = i + 1;
     let chdir;
     while (j < ws.length && ws[j].startsWith('-') && !OPERATORS.test(ws[j])) {
@@ -166,7 +202,7 @@ export function infraInvocations(command) {
     const sub = j < ws.length && !OPERATORS.test(ws[j]) ? ws[j] : '';
     const args = [];
     for (j++; j < ws.length && !OPERATORS.test(ws[j]); j++) args.push(ws[j]);
-    found.push({ tool: path.basename(ws[i].replaceAll('\\', '/')), chdir, sub, args });
+    found.push({ tool: path.basename(ws[i].replaceAll('\\', '/')), chdir, sub, args, prefix });
     i = j - 1;
   }
   return found;
@@ -270,6 +306,7 @@ export const LEAK_MESSAGE = (files) => `STOP: ${files.join(', ')} exists, which 
 export function infraProblem(command, { root, cwd }) {
   for (const inv of infraInvocations(command)) {
     const where = inv.chdir ? path.resolve(cwd, inv.chdir) : cwd;
+    if (inv.prefix.length) return `${inv.tool} must be called directly: "${inv.prefix.join(' ')}" in front of it could change what runs (an assignment such as TF_CLI_ARGS_test=… or a wrapper such as env)`;
     if (!where.startsWith(root)) return `${inv.tool} -chdir points outside the project`;
     const leaked = leakedState(root, where);
     if (leaked.length) return LEAK_MESSAGE(leaked);
@@ -309,10 +346,11 @@ function testProblem(inv, { root, dir }) {
     const overridden = new Set();
     const runs = [];
     for (const b of hcl.blocks) {
-      if (b.type === 'mock_provider') mocked.add(b.labels[0]);
+      if (b.type === 'mock_provider') { if (!b.body.attrs.has('alias')) mocked.add(b.labels[0]); }
+      else if (b.type === 'provider') return `${rel(root, file)} configures a real provider (provider "${b.labels[0]}"); a test file may only use mock_provider blocks`;
       else if (b.type === 'override_data' || b.type === 'override_resource' || b.type === 'override_module') overridden.add(targetOf(b));
       else if (b.type === 'run') runs.push(b);
-      else if (!['variables', 'provider', 'test'].includes(b.type)) return `${rel(root, file)}: unknown block "${b.type}", which the runner cannot check`;
+      else if (!['variables', 'test'].includes(b.type)) return `${rel(root, file)}: unknown block "${b.type}", which the runner cannot check`;
     }
     if (!runs.length) return `${rel(root, file)} has no run block`;
     const used = new Map([...mod.providers].map((p) => [p, rel(root, dir)]));
@@ -323,6 +361,11 @@ function testProblem(inv, { root, dir }) {
       const cmd = r.body.attrs.get('command');
       if (!cmd) return `${name} has no command, and the default is apply. Add \`command = plan\`. ${FIX}`;
       if (!(cmd.length === 1 && cmd[0].t === 'id' && cmd[0].v === 'plan')) return `${name} has command = ${cmd.map((t) => t.v).join(' ')}; only \`command = plan\` runs. ${FIX}`;
+      const mapping = r.body.attrs.get('providers');
+      if (mapping) {
+        const bad = providerMapping(mapping, mocked);
+        if (bad) return `${name}: providers = { … } ${bad}`;
+      }
       for (const nb of r.body.blocks) {
         if (nb.type === 'override_data' || nb.type === 'override_resource' || nb.type === 'override_module') overridden.add(targetOf(nb));
         else if (nb.type === 'module') {
@@ -347,6 +390,19 @@ function testProblem(inv, { root, dir }) {
     if (missing.length) {
       return `${rel(root, file)} does not mock ${missing.map(([p, m]) => `"${p}" (used in ${m})`).join(', ')}; add ${missing.map(([p]) => `\`mock_provider "${p}" {}\``).join(', ')}. ${FIX}`;
     }
+  }
+  return undefined;
+}
+
+/** Why a run's `providers = { name = config }` does not map only to unaliased mocks, or undefined. */
+function providerMapping(toks, mocked) {
+  if (toks[0]?.v !== '{' || toks.at(-1)?.v !== '}') return 'must be a plain map';
+  const inner = toks.slice(1, -1).filter((t) => !(t.t === 'op' && t.v === ','));
+  for (let k = 0; k < inner.length; k += 3) {
+    const [name, eq, value] = inner.slice(k, k + 3);
+    if (name?.t !== 'id' || eq?.v !== '=' || value?.t !== 'id') return 'must map provider names to mocked providers, such as { aws = aws }';
+    if (inner[k + 3]?.v === '.') return `maps ${name.v} to an aliased configuration; only unaliased mock_provider blocks count`;
+    if (!mocked.has(value.v)) return `maps ${name.v} to ${value.v}, which is not mocked`;
   }
   return undefined;
 }

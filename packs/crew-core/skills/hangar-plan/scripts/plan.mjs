@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { commandShape, isInfraPlan } from './infra-guard.mjs';
 import { matches, projectRoot } from './worktree.mjs';
 
 export const FORMAT = 'hangar-plan/1';
@@ -445,6 +446,16 @@ export function checkPlan(plan, { packs = [] } = {}) {
   };
   for (const id of ids.keys()) visit(id, []);
   checkOutputs(plan, errors);
+  // Terraform and OpenTofu must be called directly, so the runner can check what runs (§4.9).
+  const infra = isInfraPlan(plan);
+  (Array.isArray(plan.tasks) ? plan.tasks : []).forEach((t, i) => {
+    const why = commandShape(t?.test?.command, { infra });
+    if (why) errors.push(`tasks[${i}]${t?.id ? ` (${t.id})` : ''}.test.command: ${why}`);
+  });
+  (Array.isArray(plan.checks) ? plan.checks : []).forEach((c, i) => {
+    const why = commandShape(c?.command, { infra });
+    if (why) errors.push(`checks[${i}].command: ${why}`);
+  });
   return { errors, warnings };
 }
 

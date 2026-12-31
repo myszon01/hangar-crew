@@ -37,26 +37,29 @@ a check, a reply or a review:
 
 ## What the runner enforces
 
-`hangar.mjs` checks every test and check command that runs `terraform` or `tofu` **before it starts**
-(red runs before any review, so prompts alone are not enough), and refuses it unless:
+`hangar.mjs` checks every test and check command **before it starts** (red runs before any review, so
+prompts alone are not enough). In a plan that changes Terraform code, every command must be **one direct
+`terraform` or `tofu` call**, by name or path: no `&&`, `;`, pipes, redirections, `$VAR`, assignments
+(`TF_CLI_ARGS_test=…`), `env`, `sh -c`, `make`, scripts or a renamed binary such as `tf`. Put separate
+commands in separate checks. The runner then refuses a call unless:
 
 - the subcommand is `test`, `fmt`, `validate` or `version`;
 - a `test` names its files with `-filter=` (never the whole suite) and does not use `-cloud-run`;
 - every selected test file parses, and every `run` block in it has `command = plan`, written literally;
 - every provider the module uses (in `required_providers`, `provider` blocks, resource and data types, in
-  the module and its child modules, including a module a `run` tests) has a `mock_provider` in that file;
+  the module and its child modules, including a module a `run` tests) has a `mock_provider` **without an
+  alias** in that file, the file has no real `provider` blocks, and a run's `providers = { aws = aws }`
+  maps only to those mocks;
 - `data "external"` and `data "terraform_remote_state"` have an `override_data` (or `external` is mocked),
   and the module sets no backend but `local` and no `cloud { }`;
 - no `errored_test.tfstate` is present (see below).
 
-It also runs Terraform with cloud credentials, `TF_VAR_*`, `TF_TOKEN_*`, `TF_CLI_ARGS*` and the CLI config
+It also runs every command of such a plan with cloud credentials, `TF_VAR_*`, `TF_TOKEN_*`, `TF_CLI_ARGS*` and the CLI config
 removed from the environment, credential files pointed at nothing, `AWS_EC2_METADATA_DISABLED=true` and
 `CHECKPOINT_DISABLE=1`. That is a second layer, not a sandbox: a cloud metadata service, other credential
 files and the network can still be reached, which is why the plan-only check comes first.
 
-The runner sees only Terraform called **directly** in the command (any path, `-chdir`, `env` in front). A
-script, make target or variable (`$TF test`) that calls it is not checked: never use one in `test.command`
-or `checks`. To run a task's tests yourself, use `hangar.mjs try <plan> <task>`, which runs them the same
+To run a task's tests yourself, use `hangar.mjs try <plan> <task>`, which runs them the same
 way and records nothing, never a bare `terraform test`.
 
 ## Secrets

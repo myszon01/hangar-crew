@@ -9,7 +9,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
 import { couldNotRun, runCommand } from './exec.mjs';
-import { LEAK_MESSAGE, infraFolders, infraInvocations, infraProblem, leakedState, scrubbedEnv } from './infra-guard.mjs';
+import { LEAK_MESSAGE, commandShape, infraFolders, infraInvocations, infraProblem, isInfraPlan, leakedState, scrubbedEnv } from './infra-guard.mjs';
 import { caseId, readReports } from './report.mjs';
 import {
   DEFAULT_OUTPUTS, checkPlanFile, extractBlock, isStr, limits, matchesNoCase, outputFolder, planDigest, readPack, taskDigest,
@@ -125,18 +125,22 @@ function escalate(ctx, task, reason, summary, question) {
 const logFile = (ctx, task, phase) => path.join(runDir(ctx.root), ctx.plan.id, `${task.id}-${phase}-${ctx.events.length + 1}.log`);
 
 /** Run a command, and find the files it wrote by snapshotting the tree before and after. */
-async function runAndWatch(ctx, command, { cwd = '.', timeoutSeconds = 600, log }) {
+async function runAndWatch(ctx, command, { cwd = '.', timeoutSeconds = 600, log, planned = command }) {
   const tree = ctx.snap(); // before the run: the code that is tested, not what the run writes
   const abs = path.join(ctx.root, cwd);
   // Terraform and OpenTofu run only as plan-only tests against mocked providers, with cloud credentials
   // removed from the environment; anything else is refused before it starts.
-  const infra = infraInvocations(command).length > 0;
-  const refused = infra ? infraProblem(command, { root: ctx.root, cwd: abs }) : undefined;
+  // In a plan that changes Terraform code, every run gets the cleaned environment, and every command must be one
+  // direct terraform or tofu call (checked on the command as the plan wrote it, before {report} is filled in).
+  const infraPlan = isInfraPlan(ctx.plan);
+  const infra = infraPlan || infraInvocations(command).length > 0;
+  const refused = commandShape(planned, { infra: infraPlan })
+    ?? (infraInvocations(command).length ? infraProblem(command, { root: ctx.root, cwd: abs }) : undefined);
   if (refused) note(refused);
   const r = refused
     ? { exitCode: null, timedOut: false, durationMs: 0, error: refused }
     : await runCommand(command, { cwd: abs, timeoutSeconds, log, ...(infra && { env: scrubbedEnv() }) });
-  if (infra && !refused) {
+  if (infraInvocations(command).length && !refused) {
     const leaked = infraFolders(command, abs).flatMap((d) => leakedState(ctx.root, d));
     if (leaked.length) { r.error = LEAK_MESSAGE(leaked); note(r.error); }
   }
@@ -237,7 +241,7 @@ async function runTest(ctx, task, phase) {
   const command = report.dir ? task.test.command.replaceAll('{report}', report.dir) : task.test.command;
   const out = report.error
     ? { tree: ctx.snap(), run: { command: task.test.command, cwd: task.test.cwd ?? '.', exitCode: null, timedOut: false, durationMs: 0, error: report.error, wrote: [], log: null } }
-    : await runAndWatch(ctx, command, { cwd: task.test.cwd, timeoutSeconds: task.test.timeoutSeconds ?? 600, log: logFile(ctx, task, phase) });
+    : await runAndWatch(ctx, command, { cwd: task.test.cwd, timeoutSeconds: task.test.timeoutSeconds ?? 600, log: logFile(ctx, task, phase), planned: task.test.command });
   out.run.command = task.test.command; // as the plan says it, so a person can compare
   if (out.run.after === undefined) out.run.after = out.tree;
   if (!task.test.report || report.error) return { ...out, report: null };
@@ -769,13 +773,26 @@ const now = () => new Date().toISOString().replace(/\.\d+Z$/, 'Z');
 /** What a person authorizes by approving: above all, every command the runner will execute. */
 export function approvalSummary(plan, digest) {
   const cmd = (c) => `${c.command}${c.cwd ? `   (in ${c.cwd})` : ''}`;
+  const infra = isInfraPlan(plan);
+  // In an infrastructure plan, say for each command what the runner will do with it.
+  const guard = (c) => {
+    if (!infra && !infraInvocations(c.command).length) return '';
+    const shape = commandShape(c.command, { infra });
+    if (shape) return `\n      REFUSED by the runner: ${shape}`;
+    const subs = infraInvocations(c.command).map((i) => i.sub);
+    return subs.includes('test')
+      ? '\n      guarded: runs only if its test files are plan-only with every provider mocked (checked before each run), without cloud credentials'
+      : `\n      guarded: ${subs.join(', ')} only, without cloud credentials`;
+  };
   const lines = [`${plan.title}`, `  ${plan.id} revision ${plan.revision}, ${plan.tasks.length} task(s), ${digest}`, '',
+    ...(infra ? ['INFRASTRUCTURE PLAN: it changes Terraform code. The runner runs only direct, guarded terraform or tofu',
+      'commands, never apply, and runs every command without cloud credentials. It cannot stop a test that a person', 'later runs by hand.', ''] : []),
     'Approving lets the runner execute these commands in this checkout:'];
   for (const t of plan.tasks) {
-    if (t.test) lines.push(`  ${t.id} test:  ${cmd(t.test)}`);
+    if (t.test) lines.push(`  ${t.id} test:  ${cmd(t.test)}${guard(t.test)}`);
     if (t.kind === 'plan') lines.push(`  ${t.id} child plan: ${t.plan} (approved on its own)`);
   }
-  for (const [i, c] of (plan.checks ?? []).entries()) lines.push(`  check ${c.name ?? `checks[${i}]`}:  ${cmd(c)}`);
+  for (const [i, c] of (plan.checks ?? []).entries()) lines.push(`  check ${c.name ?? `checks[${i}]`}:  ${cmd(c)}${guard(c)}`);
   const writes = plan.tasks.filter((t) => t.files).map((t) => `  ${t.id} (${t.owner}): ${[...t.files, ...(t.testFiles ?? [])].join(', ')}`);
   const outputs = [...DEFAULT_OUTPUTS, ...(plan.outputs ?? []).map((g) => `${g} (this plan)`)];
   const warn = plan.outputs?.length

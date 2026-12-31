@@ -99,6 +99,10 @@ for (const [name, want] of Object.entries(LANGUAGE_PACKS)) {
     }
     const plan = demoPlan({ packs: ['crew-core', name] });
     Object.assign(plan.tasks[0], { owner: `${name}-developer`, tester: `${name}-tester`, reviewer: `${name}-reviewer` });
+    if (name === 'terraform') { // a Terraform plan runs only direct terraform commands
+      plan.tasks = [{ ...plan.tasks[0], files: ['main.tf'], testFiles: ['tests/main.tftest.hcl'], test: { command: 'terraform test -filter=tests/main.tftest.hcl -junit-xml="{report}/junit.xml"', report: { format: 'junit' } } }];
+      plan.checks = [{ name: 'fmt', command: 'terraform fmt -check -recursive' }];
+    }
     const pack = readPack(path.join(root, name));
     assert.deepEqual(checkPlan(plan, { packs: [pack] }).errors, []);
     Object.assign(plan.tasks[0], { owner: `${name}-tester` });

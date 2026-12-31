@@ -378,27 +378,34 @@ Flags that write a report, for common runners (`{report}` as above):
 ### 4.9 Infrastructure tools
 
 A test or check command can create, change or destroy real infrastructure with the credentials of the machine
-it runs on, and red runs before any review. So before a runner runs any command that calls **Terraform or
-OpenTofu** directly (`terraform`/`tofu`, by any path, after `env` or global options such as `-chdir`), it
-MUST refuse it, without running it, unless:
+it runs on, and red runs before any review. A plan is an **infrastructure plan** when it uses the `terraform`
+pack or a task's `files` or `testFiles` include `*.tf`, `*.tofu` or `*.tftest.hcl` files. In an
+infrastructure plan, every test and check command MUST be exactly one direct `terraform` or `tofu` call (by
+name or path): no shell operators, pipes, redirections, `$`, backticks, variable assignments or wrappers
+(`env`, `sh -c`, `make`, a script, a renamed binary). In any other plan, a command that names `terraform` or
+`tofu` as a word MUST be such a call too. Checkers report these as errors, the approval summary marks
+infrastructure plans and says what the runner will do with each command, and the runner refuses them.
 
+Before it runs a Terraform or OpenTofu call, the runner MUST refuse it, without running it, unless:
+
+- nothing stands in front of the program (an assignment such as `TF_CLI_ARGS_test=…` or a wrapper);
 - the subcommand is `test`, `fmt`, `validate` or `version`;
 - a `test` names its test files with `-filter=` and does not use `-cloud-run`;
 - every selected test file and every module file it reads can be parsed (otherwise refuse); every `run`
   block has the literal `command = plan`; every provider the module under test uses (in
   `required_providers`, `provider` blocks and resource and data types, in it and its child modules, and in a
-  module a `run` block tests) has a `mock_provider` in that file;
+  module a `run` block tests) has a `mock_provider` without an `alias` in that file; the file has no
+  `provider` blocks, and a run's `providers = { … }` maps only to those mocks;
 - `data "external"` and `data "terraform_remote_state"` have an `override_data` targeting them (or
   `external` is mocked), and no module sets a backend other than `local` or a `cloud` block;
 - no `errored_test.tfstate` is present under the folder. If one appears after a run, the run proves nothing,
   and the runner reports that real infrastructure may have been left running and that a person must check.
 
-It SHOULD run such commands with cloud credentials (`AWS_*`, `ARM_*`, `AZURE_*`, `GOOGLE_*`, `CLOUDSDK_*`,
+It SHOULD run every command of an infrastructure plan, and every Terraform call in any plan, with cloud credentials (`AWS_*`, `ARM_*`, `AZURE_*`, `GOOGLE_*`, `CLOUDSDK_*`,
 and similar), `TF_VAR_*`, `TF_TOKEN_*`, `TF_CLI_ARGS*` and `TF_CLI_CONFIG_FILE` removed from the environment,
 credential files pointed at nothing, `AWS_EC2_METADATA_DISABLED=true`, `CHECKPOINT_DISABLE=1` and
 `TF_IN_AUTOMATION=1`. This is a second layer, not a sandbox (a metadata service, other credential files and
-the network remain), which is why the parse check comes first. Terraform started by a script, make target
-or variable is not seen; plans MUST call it directly.
+the network remain), which is why the parse check comes first.
 
 `hangar.mjs try <plan> <task>` runs a task's test command exactly as red and green do and records nothing.
 
