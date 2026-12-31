@@ -53,12 +53,14 @@ own in any of those agents; Agent Hangar lets you pick packs per project or per 
 | role | tools | job |
 |------|-------|-----|
 | `planner` | read, grep, glob, list | Studies the project, and writes the plan and its acceptance tests |
-| `tester` | read, grep, glob, list, write, edit, bash | Writes failing tests, only in the task's `testFiles` |
-| `developer` | read, grep, glob, list, write, edit, bash, todo | Makes them pass, only in the task's `files`; answers review findings |
+| `tester` | read, write, edit, bash | Writes failing tests, only in the task's `testFiles` |
+| `developer` | read, write, edit, bash, todo | Makes them pass, only in the task's `files`; answers review findings |
 | `reviewer` | read, grep, glob, list | Checks the change, the tests and the red run; returns a verdict |
 
 Language packs add roles named `<pack>-<role>` (e.g. `typescript-developer`) and declare them in their
-`bundle.json` under `"hangar"`.
+`bundle.json` under `"hangar"`. Each language role loads its pack's conventions skill (`skills:` in its agent
+file). Roles with `bash` search through it: a Claude Code subagent with Bash gets no Grep or Glob tool, so only
+the read-only roles list them.
 
 ## Install
 
@@ -118,9 +120,8 @@ permission mode when a person can answer prompts.
 ¹ Codex has no per-project prompts; install with `--scope user`.
 ² pi has no subagents in agentic-bundle yet. `/plan` works (the session plans read-only itself); `/build`
 stops rather than play tester, developer and reviewer in one context.
-³ Except `list`: the agentic-bundle version this repository uses (0.2.0, the newest on npm) writes `LS` for
-it, a tool Claude Code doesn't have. Glob still lists files. agentic-bundle 0.2.1 fixes this but is not
-published yet.
+³ Claude Code offers a subagent only the tools its file lists. agentic-bundle (0.2.2) writes `list` as `Glob`
+and preloads each role's `skills:` into it.
 ⁴ agentic-bundle drops `tools` for Codex agents and writes no `sandbox_mode = "read-only"`, so on Codex the
 read-only roles rely on their instructions.
 
@@ -167,8 +168,8 @@ These gaps belong in agentic-bundle, not in workarounds here; they are tracked t
   (git's racy-file rule), since ctime cannot be set back without changing the clock. Not built yet.
 - **Live agents.** `/plan` and `/build` have run end to end in Claude Code with the installed agents, which
   gave the reviewer and planner only `Read`, `Grep` and `Glob`
-  ([install trial](docs/trials/2026-12-31-real-install.md)). Subagents cannot find a pack's skill by name yet
-  (an agentic-bundle gap), and per-task worktrees are not built.
+  ([install trial](docs/trials/2026-12-31-real-install.md)). Since agentic-bundle 0.2.2 each language role gets
+  its skill preloaded and the installed `SKILL.md` path in its prompt. Per-task worktrees are not built.
 - **Write sets are checked after the fact.** Agent tool lists name tools, not folders, so the tester and the
   developer can both edit any file. `hangar.mjs` catches a tester's change outside `testFiles` at red and a
   developer's change to the tests at green, and refuses or escalates, but only once the file has changed.
