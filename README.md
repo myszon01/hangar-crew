@@ -146,9 +146,10 @@ These gaps belong in agentic-bundle, not in workarounds here; they are tracked t
   medium repositories but slow in very large ones. A cache would have to be one an agent cannot fool: reusing
   a stored hash only when size, inode, mtime and ctime all match, and ctime is safely older than the cache
   (git's racy-file rule), since ctime cannot be set back without changing the clock. Not built yet.
-- **Live agents.** `/build` has been run end to end with the roles as subagents, but not yet in a Claude Code
-  session that loads `.claude/agents` and enforces their tool lists itself
-  ([install trial](docs/trials/2026-12-31-real-install.md), part 1). Per-task worktrees are not built.
+- **Live agents.** `/plan` and `/build` have run end to end in Claude Code with the installed agents, which
+  gave the reviewer and planner only `Read`, `Grep` and `Glob`
+  ([install trial](docs/trials/2026-12-31-real-install.md)). Subagents cannot find a pack's skill by name yet
+  (an agentic-bundle gap), and per-task worktrees are not built.
 - **Write sets are checked after the fact.** Agent tool lists name tools, not folders, so the tester and the
   developer can both edit any file. `hangar.mjs` catches a tester's change outside `testFiles` at red and a
   developer's change to the tests at green, and refuses or escalates, but only once the file has changed.
