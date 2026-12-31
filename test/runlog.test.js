@@ -3,11 +3,13 @@ import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import path from 'node:path';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { taskDigest } from '../packs/crew-core/skills/hangar-plan/scripts/plan.mjs';
 import { appendEvent, checkResponse, headPath, readEvents, readyTasks, reduce, repairHead, runStatus, takeOver } from '../packs/crew-core/skills/hangar-plan/scripts/runlog.mjs';
-import { SCRIPTS, demoPlan } from './helpers.js';
+import { SCRIPTS, cleanup, demoPlan, tempDir } from './helpers.js';
+
+after(cleanup);
 
 const plan = demoPlan();
 const d1 = taskDigest(plan.tasks[0]);
@@ -86,7 +88,7 @@ test('responses answer every open finding; disputes need evidence', () => {
 });
 
 test('the run log: parallel appends keep the chain, an unfinished line is dropped, CRLF is fine, a removed last line is found', async () => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'hangar-log-'));
+  const dir = tempDir('hangar-log-');
   try {
     const log = path.join(dir, 'runs', 'p.jsonl');
     const script = `import { appendEvent } from ${JSON.stringify(pathToFileURL(path.join(SCRIPTS, 'runlog.mjs')).href)};
@@ -118,7 +120,7 @@ for (let i = 0; i < 25; i++) appendEvent(${JSON.stringify(log)}, { type: 'check'
 });
 
 test('a lock left by a runner that is gone is taken over; a live holder is not robbed', () => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'hangar-lock-'));
+  const dir = tempDir('hangar-lock-');
   try {
     const log = path.join(dir, 'p.jsonl');
     const dead = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' }).stdout;
@@ -135,7 +137,7 @@ test('a lock left by a runner that is gone is taken over; a live holder is not r
 });
 
 test('repairHead rewrites a lost head from an intact chain and records who did it', () => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'hangar-repair-'));
+  const dir = tempDir('hangar-repair-');
   try {
     const log = path.join(dir, 'p.jsonl');
     appendEvent(log, { type: 'check', name: 'a' });
@@ -157,7 +159,7 @@ test('repairHead rewrites a lost head from an intact chain and records who did i
 });
 
 test('a lock takeover that finds a fresh lock puts it back and never deletes it', () => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'hangar-takeover-'));
+  const dir = tempDir('hangar-takeover-');
   try {
     const lock = path.join(dir, 'p.jsonl.lock');
     writeFileSync(lock, '1 host live-nonce');

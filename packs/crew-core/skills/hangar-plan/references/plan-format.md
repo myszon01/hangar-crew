@@ -379,7 +379,10 @@ Flags that write a report, for common runners (`{report}` as above):
 
 A test or check command can create, change or destroy real infrastructure with the credentials of the machine
 it runs on, and red runs before any review. A plan is an **infrastructure plan** when it uses the `terraform`
-pack or a task's `files` or `testFiles` include `*.tf`, `*.tofu` or `*.tftest.hcl` files. In an
+pack, a task's `files` or `testFiles` include `*.tf`, `*.tofu` or `*.tftest.hcl` files, or the project
+holds such a file (or `*.tofutest.hcl`, `*.tf.json`) anywhere, tracked, untracked or ignored, outside `.git`,
+`.hangar`, `node_modules` and `.terraform/providers`. The runner looks again before every run, since a role
+can add a Terraform file after approval; a project too large to scan counts as one. In an
 infrastructure plan, every test and check command MUST be exactly one direct `terraform` or `tofu` call (by
 name or path): no shell operators, pipes, redirections, `$`, backticks, variable assignments or wrappers
 (`env`, `sh -c`, `make`, a script, a renamed binary). In any other plan, a command that names `terraform` or
@@ -389,7 +392,13 @@ infrastructure plans and says what the runner will do with each command, and the
 Before it runs a Terraform or OpenTofu call, the runner MUST refuse it, without running it, unless:
 
 - nothing stands in front of the program (an assignment such as `TF_CLI_ARGS_test=…` or a wrapper);
-- the subcommand is `test`, `fmt`, `validate` or `version`;
+- the subcommand is `test`, `fmt -check` (with only `-diff`, `-recursive`, `-list`, `-no-color` and paths
+  inside the project), `validate` (with only `-json`, `-no-color`) or `version`;
+- `-chdir` stays inside the project, and the project, the working folder and the `-chdir` folder hold no
+  `.terraformrc` or `terraform.rc`;
+- the program resolves, as the shell would find it on `PATH`, to a file outside the project, and `PATH` has
+  no relative or empty entries. The runner starts that file by its absolute path and records it as `program`
+  in the run's event; the approval summary shows it;
 - a `test` names its test files with `-filter=` and does not use `-cloud-run`;
 - every selected test file and every module file it reads can be parsed (otherwise refuse); every `run`
   block has the literal `command = plan`; every provider the module under test uses (in
@@ -402,7 +411,8 @@ Before it runs a Terraform or OpenTofu call, the runner MUST refuse it, without 
   and the runner reports that real infrastructure may have been left running and that a person must check.
 
 It SHOULD run every command of an infrastructure plan, and every Terraform call in any plan, with cloud credentials (`AWS_*`, `ARM_*`, `AZURE_*`, `GOOGLE_*`, `CLOUDSDK_*`,
-and similar), `TF_VAR_*`, `TF_TOKEN_*`, `TF_CLI_ARGS*` and `TF_CLI_CONFIG_FILE` removed from the environment,
+and similar), `TF_VAR_*`, `TF_TOKEN_*`, `TF_CLI_ARGS*`, `TF_PLUGIN_CACHE_DIR` and `TF_REATTACH_PROVIDERS` removed from the environment,
+`TF_CLI_CONFIG_FILE` pointed at an empty file (so `~/.terraformrc` is not read),
 credential files pointed at nothing, `AWS_EC2_METADATA_DISABLED=true`, `CHECKPOINT_DISABLE=1` and
 `TF_IN_AUTOMATION=1`. This is a second layer, not a sandbox (a metadata service, other credential files and
 the network remain), which is why the parse check comes first.
@@ -719,8 +729,10 @@ Rollback: revert the branch; nothing is migrated.
 ## Changelog
 
 - **1.5** (2026-12-31): additive. Runners guard Terraform and OpenTofu commands ([§4.9](#49-infrastructure-tools)):
-  plan-only tests against mocked providers, without cloud credentials, and nothing after a leaked
-  `errored_test.tfstate`.
+  plan-only tests against mocked providers, `fmt -check`, `validate` and `version` only, called directly by
+  a program outside the project, without cloud credentials or a CLI configuration, and nothing after a leaked
+  `errored_test.tfstate`. A project with Terraform files anywhere is an infrastructure plan, checked before
+  every run. Run events can record the `program` that ran.
 
 - **1.4** (2026-12-30): `test.report` (JUnit XML, [§4.8](#48-test-reports)) is required for `code` tasks, and
   red and green are proven from the report as well as the exit code: red needs a failing test from

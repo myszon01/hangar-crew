@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
-import { commandShape, infraInvocations, infraProblem, isInfraPlan, parseHcl, scrubbedEnv } from '../packs/crew-core/skills/hangar-plan/scripts/infra-guard.mjs';
+import { commandShape, infraInvocations, infraProblem, isInfraPlan, parseHcl, resolveTool, scrubbedEnv, withProgram } from '../packs/crew-core/skills/hangar-plan/scripts/infra-guard.mjs';
 import { approved, cleanup, demoPlan, hangar, planMarkdown, repo } from './helpers.js';
 
 after(cleanup);
@@ -134,12 +134,15 @@ test('the guard refuses plan-time reads of real systems, real backends and other
 
 test('Terraform runs without cloud credentials or Terraform variables in its environment', () => {
   const env = scrubbedEnv({ PATH: '/bin', AWS_ACCESS_KEY_ID: 'x', ARM_CLIENT_SECRET: 'x', GOOGLE_APPLICATION_CREDENTIALS: '/k', TF_VAR_password: 'x', TF_TOKEN_app_terraform_io: 'x', TF_CLI_ARGS_test: '-cloud-run=x', TF_CLI_CONFIG_FILE: '/rc', HOME: '/h' });
-  assert.deepEqual(Object.keys(env).filter((k) => /KEY_ID|SECRET|GOOGLE_APP|TF_VAR|TF_TOKEN|TF_CLI/.test(k)), []);
+  assert.deepEqual(Object.keys(env).filter((k) => /KEY_ID|SECRET|GOOGLE_APP|TF_VAR|TF_TOKEN|TF_CLI_ARGS/.test(k)), []);
+  assert.equal(readFileSync(env.TF_CLI_CONFIG_FILE, 'utf8'), '', 'an empty CLI configuration instead of ~/.terraformrc');
   assert.equal(env.PATH, '/bin');
   assert.equal(env.AWS_EC2_METADATA_DISABLED, 'true');
   assert.equal(env.CHECKPOINT_DISABLE, '1');
   assert.ok(!existsSync(env.AWS_SHARED_CREDENTIALS_FILE));
   assert.ok(existsSync(env.CLOUDSDK_CONFIG) && existsSync(env.AZURE_CONFIG_DIR));
+  env.dispose();
+  assert.ok(!existsSync(env.CLOUDSDK_CONFIG), 'the folder goes once the run is over');
 });
 
 // A fake terraform for the runner: it writes a JUnit report from the test file's runs, failing every run
@@ -156,14 +159,15 @@ console.log(leaked.length ? 'LEAKED ' + leaked.join(',') : ok ? 'pass' : 'fail')
 process.exit(ok ? 0 : 1);
 `;
 
-// "terraform" in a test repo: a copy of node under that name, called directly, which runs the script in the
-// file named for its subcommand (./test), so the command is one direct terraform call on every OS.
-const FAKE_TF = path.join('tools', process.platform === 'win32' ? 'terraform.exe' : 'terraform');
-function fakeTerraform(write, dir) {
-  write('test', FAKE);
-  mkdirSync(path.join(dir, 'tools'), { recursive: true });
-  copyFileSync(process.execPath, path.join(dir, FAKE_TF));
-}
+// "terraform": a copy of node under that name, outside the project, called directly by its path. It runs the
+// script in the project's file named for its subcommand (./test), so the command is one direct terraform call
+// on every OS.
+const BIN = mkdtempSync(path.join(tmpdir(), 'hangar-bin-'));
+made.push(BIN);
+const FAKE_PATH = path.join(BIN, process.platform === 'win32' ? 'terraform.exe' : 'terraform');
+copyFileSync(process.execPath, FAKE_PATH);
+const FAKE_TF = `"${FAKE_PATH}"`;
+function fakeTerraform(write) { write('test', FAKE); }
 
 test('end to end: an apply-mode test never runs, and a guarded one runs without credentials', () => {
   const plan = demoPlan({ checks: [{ name: 'fmt', command: `${FAKE_TF} fmt -check` }] });
@@ -173,7 +177,7 @@ test('end to end: an apply-mode test never runs, and a guarded one runs without 
     test: { command: `${FAKE_TF} test -no-color -filter=tests/main.tftest.hcl -junit-xml="{report}/junit.xml"`, report: { format: 'junit' } },
   }];
   const { dir, write, git } = repo();
-  fakeTerraform(write, dir);
+  fakeTerraform(write);
   write('main.tf', MODULE.replace(/\/\* a block comment \*\/\noutput[^\n]*\n/, ''));
   git('add', '-A'); git('commit', '-qm', 'module');
   write('.hangar/plans/greeting.md', planMarkdown(approved(plan)));
@@ -195,6 +199,8 @@ test('end to end: an apply-mode test never runs, and a guarded one runs without 
   assert.equal(r.status, 0, r.stderr);
   const log = readFileSync(path.join(dir, '.hangar/runs/greeting.jsonl'), 'utf8');
   assert.doesNotMatch(log, /AKIAEXAMPLE|hunter2/);
+  const runs = log.trim().split('\n').map((l) => JSON.parse(l)).filter((e) => (e.type === 'red' || e.type === 'green') && e.exitCode !== null);
+  assert.ok(runs.length && runs.every((r) => r.program === realpathSync.native(FAKE_PATH)), 'each run records the program it started');
 });
 
 test('try runs a task\'s test command through the same guard and records nothing', () => {
@@ -205,7 +211,7 @@ test('try runs a task\'s test command through the same guard and records nothing
     test: { command: `${FAKE_TF} test -filter=tests/main.tftest.hcl -junit-xml="{report}/junit.xml"`, report: { format: 'junit' } },
   }];
   const { dir, write, git } = repo();
-  fakeTerraform(write, dir);
+  fakeTerraform(write);
   write('main.tf', MODULE);
   write('tests/main.tftest.hcl', GOOD_TEST.replace('command = plan', 'command = apply'));
   git('add', '-A'); git('commit', '-qm', 'module');
@@ -277,8 +283,9 @@ test('end to end: a renamed terraform binary in an infrastructure plan is refuse
     test: { command: `${renamed} test -filter=tests/main.tftest.hcl -junit-xml="{report}/junit.xml"`, report: { format: 'junit' } },
   }];
   const { dir, write, git } = repo();
-  fakeTerraform(write, dir);
-  copyFileSync(path.join(dir, FAKE_TF), path.join(dir, renamed));
+  fakeTerraform(write);
+  mkdirSync(path.join(dir, 'tools'), { recursive: true });
+  copyFileSync(FAKE_PATH, path.join(dir, renamed));
   write('main.tf', MODULE);
   write('tests/main.tftest.hcl', GOOD_TEST.replace('  command = plan\n', ''));
   git('add', '-A'); git('commit', '-qm', 'module');
@@ -287,4 +294,70 @@ test('end to end: a renamed terraform binary in an infrastructure plan is refuse
   assert.equal(r.status, 2, 'the plan itself is refused');
   assert.match(r.stderr, /it starts with "tools.tf(\.exe)?", not terraform or tofu; wrappers, scripts and renamed binaries are not checked/);
   assert.doesNotMatch(r.stderr, /LEAKED|^fail$/m);
+});
+
+test('a project with Terraform files anywhere is infrastructure, at every run: globs, folders, new and ignored files', () => {
+  // The plan names folders and globs, not .tf files, and has no terraform pack: the project still holds Terraform.
+  const plan = demoPlan({ checks: [{ name: 'all', command: 'make test' }] });
+  plan.tasks = [{ ...plan.tasks[0], files: ['infra/**'], testFiles: ['infra/tests/**'], test: { command: 'make test', report: { format: 'junit', path: 'reports' } } }];
+  assert.equal(isInfraPlan(plan), false, 'nothing in the plan itself says Terraform');
+  let { dir, write, git } = repo();
+  write('infra/main.tf', MODULE);
+  write('.gitignore', 'ignored/\nreports/\n');
+  git('add', '-A'); git('commit', '-qm', 'module');
+  write('.hangar/plans/greeting.md', planMarkdown(approved(plan)));
+  let r = hangar(dir, 'check', '.hangar/plans/greeting.md');
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /T1 test: the project holds Terraform code \(infra\/main\.tf\), so every command must be one direct terraform or tofu call/);
+  hangar(dir, 'start', '.hangar/plans/greeting.md', 'T1');
+  write('infra/tests/a.tftest.hcl', 'run "x" {}\n');
+  r = hangar(dir, 'red', '.hangar/plans/greeting.md', 'T1');
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /red NOT proven: the project holds Terraform code \(infra\/main\.tf, infra\/tests\/a\.tftest\.hcl\)/);
+
+  // A plain node project: fine, until someone creates a .tf file after approval, even an untracked or ignored one.
+  for (const file of ['src/new.tf', 'ignored/hidden.tf']) {
+    ({ dir, write } = repo());
+    write('.hangar/plans/greeting.md', planMarkdown(approved(demoPlan())));
+    assert.equal(hangar(dir, 'check', '.hangar/plans/greeting.md').status, 0);
+    hangar(dir, 'start', '.hangar/plans/greeting.md', 'T1');
+    write(file, 'resource "aws_instance" "x" {}\n');
+    write('test/greet.test.mjs', "import { test } from 'node:test';\ntest('T1.A1', () => { throw new Error('red'); });\n");
+    r = hangar(dir, 'red', '.hangar/plans/greeting.md', 'T1');
+    assert.equal(r.status, 1, file);
+    assert.match(r.stderr, new RegExp(`the project holds Terraform code \\(${file.replace('.', '\\.')}\\).*a person must replan and approve again`), file);
+  }
+});
+
+test('-chdir, fmt, a project .terraformrc and the program that would run are all checked', async () => {
+  const { approvalSummary } = await import('../packs/crew-core/skills/hangar-plan/scripts/hangar.mjs');
+  const parent = mkdtempSync(path.join(tmpdir(), 'hangar-parent-'));
+  made.push(parent);
+  const root = path.join(parent, 'proj');
+  mkdirSync(path.join(root, 'tests'), { recursive: true });
+  mkdirSync(path.join(parent, 'proj-evil'));
+  writeFileSync(path.join(root, 'main.tf'), MODULE);
+  writeFileSync(path.join(root, 'tests/main.tftest.hcl'), GOOD_TEST);
+  assert.match(check(root, 'terraform -chdir=../proj-evil test -filter=tests/main.tftest.hcl'), /-chdir points outside the project/);
+  assert.match(check(root, 'terraform fmt -recursive'), /fmt without -check rewrites files/);
+  assert.match(check(root, 'terraform fmt -check -write=true'), /-write=true is not an option the runner knows to be safe/);
+  assert.equal(check(root, 'terraform fmt -check -diff -recursive'), undefined);
+  assert.match(check(root, 'terraform validate -var=x'), /-var=x is not an option/);
+  writeFileSync(path.join(root, '.terraformrc'), 'provider_installation { dev_overrides {} }\n');
+  assert.match(check(root, 'terraform fmt -check'), /\.terraformrc is a Terraform CLI configuration in the project/);
+
+  // Which terraform: found on PATH, never inside the project, never through a relative PATH entry.
+  const env = (p) => ({ PATH: p, PATHEXT: '.EXE' });
+  assert.deepEqual(resolveTool(`${FAKE_TF} test`, { root, cwd: root }), { program: realpathSync.native(FAKE_PATH) });
+  assert.deepEqual(resolveTool('terraform test', { root, cwd: root, env: env(BIN) }), { program: realpathSync.native(FAKE_PATH) });
+  assert.match(resolveTool('terraform test', { root, cwd: root, env: env(`bin${path.delimiter}${BIN}`) }).error, /PATH has a relative or empty entry/);
+  mkdirSync(path.join(root, 'bin'));
+  copyFileSync(FAKE_PATH, path.join(root, 'bin', path.basename(FAKE_PATH)));
+  assert.match(resolveTool('terraform test', { root, cwd: root, env: env(path.join(root, 'bin')) }).error, /inside the project, where the code under test could have put it/);
+  assert.match(resolveTool('terraform test', { root, cwd: root, env: env(parent) }).error, /terraform was not found on PATH/);
+  const plan = demoPlan({ packs: ['crew-core', 'terraform'], checks: [{ name: 'fmt', command: `${FAKE_TF} fmt -check` }] });
+  plan.tasks = [];
+  const text = approvalSummary(plan, 'sha256:x', { root, files: [] });
+  assert.ok(text.includes(`check fmt:  ${FAKE_TF} fmt -check\n      runs ${realpathSync.native(FAKE_PATH)}\n      guarded: fmt only`), text);
+  assert.match(withProgram('terraform test -filter=a', '/opt/tf/terraform'), process.platform === 'win32' ? /^"\/opt\/tf\/terraform" test -filter=a$/ : /^'\/opt\/tf\/terraform' test -filter=a$/);
 });

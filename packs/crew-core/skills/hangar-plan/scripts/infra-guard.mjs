@@ -8,7 +8,7 @@
 // assignment in front), so in a plan that changes Terraform code every command must be one direct terraform or
 // tofu call, and in any plan a command that mentions terraform or tofu must be one.
 
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -154,6 +154,32 @@ const INFRA_FILE = /\.(?:tf|tofu)$|\.(?:tftest|tofutest)\.hcl$|\.(?:tf|tofu|tfte
 export const isInfraPlan = (plan) => (plan.packs ?? []).includes('terraform')
   || (plan.tasks ?? []).some((t) => [...(t.files ?? []), ...(t.testFiles ?? [])].some((f) => typeof f === 'string' && INFRA_FILE.test(f)));
 
+const SCAN_LIMIT = 200000;
+
+/**
+ * Terraform files anywhere in the project (tracked, untracked or ignored), at most a few, or a note when the
+ * project is too large to scan, which then counts as Terraform to be safe. Skips .git, .hangar, node_modules
+ * and the providers that init downloads (.terraform/providers). A tester or developer can create a .tf file
+ * after approval, so the runner asks again before every run.
+ */
+export function infraFiles(root) {
+  const found = [];
+  let seen = 0;
+  const walk = (dir, rel) => {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      if (found.length >= 3) return;
+      if (++seen > SCAN_LIMIT) { found.push(`(more than ${SCAN_LIMIT} files, so it is treated as holding Terraform code)`); return; }
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory() && !e.isSymbolicLink()) {
+        if (e.name === '.git' || e.name === 'node_modules' || r === '.hangar' || /(?:^|\/)\.terraform\/providers$/.test(r)) continue;
+        walk(path.join(dir, e.name), r);
+      } else if (INFRA_FILE.test(e.name)) found.push(r);
+    }
+  };
+  try { walk(root, ''); } catch (e) { found.push(`(the project could not be scanned: ${e.code ?? e.message}, so it is treated as holding Terraform code)`); }
+  return found;
+}
+
 /** The command names terraform or tofu as a word (not as part of a name like test/terraform.test.js). */
 const MENTIONS = /(?:^|[^\w.-])(?:terraform|tofu)(?:\.exe)?(?:[^\w.-]|$)/i;
 
@@ -162,11 +188,14 @@ const MENTIONS = /(?:^|[^\w.-])(?:terraform|tofu)(?:\.exe)?(?:[^\w.-]|$)/i;
  * plan for a command that mentions terraform or tofu, the command must be exactly one direct call of it: no
  * shell operators, redirections, substitutions, variables, assignments or wrappers, which would hide what runs.
  */
-export function commandShape(command, { infra }) {
+export function commandShape(command, { infra, files = [] }) {
   if (typeof command !== 'string') return undefined;
-  if (!infra && !MENTIONS.test(command)) return undefined;
+  if (!infra && !files.length && !MENTIONS.test(command)) return undefined;
   const why = directProblem(command);
   if (!why) return undefined;
+  if (!infra && files.length) {
+    return `the project holds Terraform code (${files.join(', ')}), so every command must be one direct terraform or tofu call, so the runner can check it (${why}). If the Terraform files are new since approval, a person must replan and approve again`;
+  }
   return infra
     ? `in a plan that changes Terraform code, every command must be one direct terraform or tofu call, so the runner can check it (${why})`
     : `the command mentions terraform or tofu but is not one direct call of it (${why}); call it directly and alone, so the runner can check it`;
@@ -307,11 +336,32 @@ export function infraProblem(command, { root, cwd }) {
   for (const inv of infraInvocations(command)) {
     const where = inv.chdir ? path.resolve(cwd, inv.chdir) : cwd;
     if (inv.prefix.length) return `${inv.tool} must be called directly: "${inv.prefix.join(' ')}" in front of it could change what runs (an assignment such as TF_CLI_ARGS_test=… or a wrapper such as env)`;
-    if (!where.startsWith(root)) return `${inv.tool} -chdir points outside the project`;
+    if (!inside(root, where)) return `${inv.tool} -chdir points outside the project`;
+    for (const rc of ['.terraformrc', 'terraform.rc']) {
+      for (const d of new Set([root, cwd, where])) {
+        if (existsSync(path.join(d, rc))) return `${rel(root, path.join(d, rc))} is a Terraform CLI configuration in the project (it can override providers and credentials); remove it, the runner gives Terraform an empty one`;
+      }
+    }
     const leaked = leakedState(root, where);
     if (leaked.length) return LEAK_MESSAGE(leaked);
     if (!SAFE_SUBCOMMANDS.has(inv.sub)) {
       return `the runner never runs "${inv.tool} ${inv.sub || '(no subcommand)'}": in a plan, ${inv.tool} may only run test (plan-only, mocked), fmt, validate and version. Applying, planning against real providers, init, import and state changes are a person's to run`;
+    }
+    const flags = (allowed) => {
+      for (const a of inv.args) {
+        if (!a.startsWith('-')) { if (inv.sub === 'fmt' && inside(root, path.resolve(where, a))) continue; return `"${a}"`; }
+        if (!allowed.includes(a.replace(/=(?:true|false)$/, ''))) return a;
+      }
+      return undefined;
+    };
+    if (inv.sub === 'fmt') {
+      if (!inv.args.includes('-check')) return `${inv.tool} fmt without -check rewrites files; use ${inv.tool} fmt -check (with -diff or -recursive if needed)`;
+      const bad = flags(['-check', '-diff', '-recursive', '-no-color', '-list']);
+      if (bad) return `${inv.tool} fmt: ${bad} is not an option the runner knows to be safe`;
+    }
+    if (inv.sub === 'validate') {
+      const bad = flags(['-no-color', '-json']);
+      if (bad) return `${inv.tool} validate: ${bad} is not an option the runner knows to be safe`;
     }
     if (inv.sub !== 'test') continue;
     const problem = testProblem(inv, { root, dir: where });
@@ -337,7 +387,7 @@ function testProblem(inv, { root, dir }) {
   const mod = readModule(root, dir, new Set());
   for (const f of filters) {
     const file = path.resolve(dir, f ?? '');
-    if (!f || !file.startsWith(root + path.sep)) return `-filter ${f} must name a test file inside the project`;
+    if (!f || !inside(root, file) || file === root) return `-filter ${f} must name a test file inside the project`;
     if (!/\.tftest\.hcl$|\.tofutest\.hcl$/.test(f)) return `-filter ${f} must name a .tftest.hcl file (JSON test files cannot be checked)`;
     if (!existsSync(file)) return `-filter ${f}: no such file (relative to ${rel(root, dir)}); a filter that matches nothing runs nothing`;
     let hcl;
@@ -411,22 +461,60 @@ const targetOf = (b) => (b.body.attrs.get('target') ?? []).map((t) => t.v).join(
 
 // ------------------------------------------------------------------------------------------- the environment
 
-const DROP = /^(?:AWS_|ARM_|AZURE_|GOOGLE_|GCLOUD_|CLOUDSDK_|DIGITALOCEAN_|HCLOUD_|TF_VAR_|TF_TOKEN_|TF_CLI_ARGS|VAULT_|OCI_|ALICLOUD_|SCW_|LINODE_|CLOUDFLARE_|GITHUB_TOKEN$|GITLAB_TOKEN$|KUBECONFIG$|TF_CLI_CONFIG_FILE$|TERRAFORM_CONFIG$)/i;
+const DROP = /^(?:AWS_|ARM_|AZURE_|GOOGLE_|GCLOUD_|CLOUDSDK_|DIGITALOCEAN_|HCLOUD_|TF_VAR_|TF_TOKEN_|TF_CLI_ARGS|VAULT_|OCI_|ALICLOUD_|SCW_|LINODE_|CLOUDFLARE_|GITHUB_TOKEN$|GITLAB_TOKEN$|KUBECONFIG$|TF_CLI_CONFIG_FILE$|TERRAFORM_CONFIG$|TF_PLUGIN_CACHE_DIR$|TF_REATTACH_PROVIDERS$)/i;
 
 /**
  * The environment for a command that runs Terraform: cloud credentials and Terraform's own variables and CLI
  * config removed, credential files pointed at nothing. Not a sandbox: the cloud metadata service, other
  * credential files and the network remain, which is why the plan-only check above is the main guard.
  */
-let empty;
 export function scrubbedEnv(env = process.env) {
   const out = Object.fromEntries(Object.entries(env).filter(([k]) => !DROP.test(k)));
-  empty ??= mkdtempSync(path.join(tmpdir(), 'hangar-noenv-'));
-  return {
+  const empty = mkdtempSync(path.join(tmpdir(), 'hangar-noenv-'));
+  // An empty CLI configuration, so ~/.terraformrc (dev_overrides, credentials, plugin_cache_dir) is not read.
+  writeFileSync(path.join(empty, 'terraformrc'), '');
+  const cleaned = {
     ...out,
     AWS_SHARED_CREDENTIALS_FILE: path.join(empty, 'none'), AWS_CONFIG_FILE: path.join(empty, 'none'),
     AWS_EC2_METADATA_DISABLED: 'true', CLOUDSDK_CONFIG: dir(empty, 'gcloud'),
     AZURE_CONFIG_DIR: dir(empty, 'azure'), KUBECONFIG: path.join(empty, 'none'),
-    CHECKPOINT_DISABLE: '1', TF_IN_AUTOMATION: '1', TF_INPUT: '0',
+    TF_CLI_CONFIG_FILE: path.join(empty, 'terraformrc'), CHECKPOINT_DISABLE: '1', TF_IN_AUTOMATION: '1', TF_INPUT: '0',
   };
+  // Not enumerable, so it never reaches the child's environment: the caller removes the folder after the run.
+  Object.defineProperty(cleaned, 'dispose', { value: () => rmSync(empty, { recursive: true, force: true }) });
+  return cleaned;
+}
+
+// ------------------------------------------------------------------------------------------- which binary
+
+const inside = (root, p) => p === root || p.startsWith(root + path.sep);
+
+/**
+ * The program a direct terraform or tofu call starts: `{ program }` (absolute, links resolved) or `{ error }`.
+ * Found on PATH as the shell would, but refused when PATH has a relative entry or the program is inside the
+ * project, where the code under test could have put it.
+ */
+export function resolveTool(command, { root, cwd, env = process.env }) {
+  const word = words(command)[0];
+  const exts = process.platform === 'win32' ? ['', ...(env.PATHEXT ?? '.EXE;.CMD;.BAT').split(';').map((e) => e.toLowerCase())] : [''];
+  const isFile = (p) => { try { return statSync(p).isFile(); } catch { return false; } };
+  let found;
+  if (/[\\/]/.test(word)) {
+    found = exts.map((e) => path.resolve(cwd, word + e)).find(isFile);
+  } else {
+    const dirs = (env.PATH ?? env.Path ?? '').split(path.delimiter);
+    if (dirs.some((d) => !d || !path.isAbsolute(d))) return { error: `PATH has a relative or empty entry, so it is not certain which ${word} would run; remove it from PATH` };
+    for (const d of dirs) { found = exts.map((e) => path.join(d, word + e)).find(isFile); if (found) break; }
+  }
+  if (!found) return { error: `${word} was not found${/[\\/]/.test(word) ? '' : ' on PATH'}` };
+  const real = realpathSync.native(found);
+  const realRoot = realpathSync.native(root);
+  if (inside(realRoot, real) || inside(root, found)) return { error: `${word} resolves to ${real}, inside the project, where the code under test could have put it; install it outside the project` };
+  return { program: real };
+}
+
+/** The command with its first word replaced by the resolved program, quoted for the platform shell. */
+export function withProgram(command, program) {
+  const quoted = process.platform === 'win32' ? `"${program}"` : `'${program.replaceAll("'", "'\\''")}'`;
+  return command.replace(/^\s*(?:"[^"]*"|'[^']*'|\S+)/, quoted);
 }

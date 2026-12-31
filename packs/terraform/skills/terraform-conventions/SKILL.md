@@ -38,12 +38,16 @@ a check, a reply or a review:
 ## What the runner enforces
 
 `hangar.mjs` checks every test and check command **before it starts** (red runs before any review, so
-prompts alone are not enough). In a plan that changes Terraform code, every command must be **one direct
+prompts alone are not enough). In a project with any Terraform file (checked again before every run, so a
+`.tf` file you add counts at once), every command must be **one direct
 `terraform` or `tofu` call**, by name or path: no `&&`, `;`, pipes, redirections, `$VAR`, assignments
 (`TF_CLI_ARGS_test=…`), `env`, `sh -c`, `make`, scripts or a renamed binary such as `tf`. Put separate
 commands in separate checks. The runner then refuses a call unless:
 
-- the subcommand is `test`, `fmt`, `validate` or `version`;
+- the subcommand is `test`, `fmt -check` (never plain `fmt`, which rewrites files), `validate` or `version`;
+- `-chdir` stays in the project, and no `.terraformrc` or `terraform.rc` is in the project;
+- `terraform` on `PATH` (or the path you give) is outside the project, and `PATH` has no relative entries.
+  The runner starts it by its absolute path and logs that path;
 - a `test` names its files with `-filter=` (never the whole suite) and does not use `-cloud-run`;
 - every selected test file parses, and every `run` block in it has `command = plan`, written literally;
 - every provider the module uses (in `required_providers`, `provider` blocks, resource and data types, in
@@ -54,8 +58,8 @@ commands in separate checks. The runner then refuses a call unless:
   and the module sets no backend but `local` and no `cloud { }`;
 - no `errored_test.tfstate` is present (see below).
 
-It also runs every command of such a plan with cloud credentials, `TF_VAR_*`, `TF_TOKEN_*`, `TF_CLI_ARGS*` and the CLI config
-removed from the environment, credential files pointed at nothing, `AWS_EC2_METADATA_DISABLED=true` and
+It also runs every command of such a plan with cloud credentials, `TF_VAR_*`, `TF_TOKEN_*`, `TF_CLI_ARGS*` and the plugin cache
+removed from the environment, an empty CLI configuration instead of `~/.terraformrc`, credential files pointed at nothing, `AWS_EC2_METADATA_DISABLED=true` and
 `CHECKPOINT_DISABLE=1`. That is a second layer, not a sandbox: a cloud metadata service, other credential
 files and the network can still be reached, which is why the plan-only check comes first.
 
@@ -124,8 +128,9 @@ command until a person has checked the account, cleaned up and deleted the file.
 Put the project's whole-repo checks in the plan's `checks`, not in a task's test command:
 `terraform fmt -check -recursive` (offline), `terraform validate -no-color` (needs `.terraform/` from a
 person's `init`), `terraform test` with a `-filter=` for each mocked, plan-only test file (never the whole
-suite: it may hold apply-mode integration tests), and `tflint`/`checkov` only if the project already runs
-them. Never `plan` or `apply` in checks.
+suite: it may hold apply-mode integration tests), one command per check. The runner refuses anything else in a
+Terraform project, `tflint` and `checkov` included: leave those to the project's CI and say so in the plan.
+Never `plan` or `apply` in checks.
 
 ## Run output
 
