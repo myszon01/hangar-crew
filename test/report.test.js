@@ -5,7 +5,7 @@ import path from 'node:path';
 import { after, test } from 'node:test';
 import { checkPlan } from '../packs/crew-core/skills/hangar-plan/scripts/plan.mjs';
 import { REPORT_LIMITS, caseId, parseJUnit, readReports } from '../packs/crew-core/skills/hangar-plan/scripts/report.mjs';
-import { GREET_TEST, NODE_TEST, REPORT, approved, cleanup, demoPlan, hangar, planMarkdown, repo } from './helpers.js';
+import { GREET_TEST, NODE_TEST, REPORT, approved, cleanup, demoPlan, hangar, planMarkdown, repo, tempDir } from './helpers.js';
 
 after(cleanup);
 const PLAN = '.hangar/plans/greeting.md';
@@ -80,7 +80,7 @@ const NODE_NOTHING_RAN = `<?xml version="1.0" encoding="utf-8"?>
 </testsuites>`;
 
 function reportDir(files) {
-  const dir = mkdtempSync(path.join(tmpdir(), 'hangar-report-'));
+  const dir = tempDir('hangar-report-');
   for (const [name, xml] of Object.entries(files)) writeFileSync(path.join(dir, name), xml);
   return dir;
 }
@@ -99,7 +99,7 @@ test('JUnit reports from Surefire, Gradle, jest-junit, vitest and node:test are 
 });
 
 test('test cases map to testFiles by file, suite name or Java class; node:test has no locations', () => {
-  const root = mkdtempSync(path.join(tmpdir(), 'hangar-root-'));
+  const root = tempDir('hangar-root-');
   try {
     const java = readReports(reportDir({ 'TEST-ex.GreeterTest.xml': SUREFIRE }), { root, testFiles: ['src/test/java/ex/GreeterTest.java'] });
     assert.equal(java.located, true);
@@ -348,7 +348,7 @@ test('report.path never deletes anything but report XML, never through a link, n
   assert.match(r.stderr, /test\.report\.path node_modules holds left-pad, which are not test reports; the runner only ever deletes \*\.xml/);
   assert.ok(existsSync(path.join(dir, 'node_modules/left-pad/index.js')), 'nothing was deleted');
   // A path through a symbolic link is refused, so a link cannot point the deletion outside the project.
-  const outside = mkdtempSync(path.join(tmpdir(), 'hangar-outside-'));
+  const outside = tempDir('hangar-outside-');
   writeFileSync(path.join(outside, 'precious.xml'), '<keep/>');
   ({ dir, write } = fakeRepo(withPath('build/reports')));
   write('.gitignore', 'build/\n');

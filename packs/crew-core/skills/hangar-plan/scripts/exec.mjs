@@ -44,7 +44,7 @@ export function programExists(program, { cwd } = {}) {
   return spawnSync('/bin/sh', ['-c', 'command -v "$1" >/dev/null 2>&1', 'sh', program], { cwd, stdio: 'ignore' }).status === 0;
 }
 
-export function runCommand(command, { cwd, timeoutSeconds = 600, log, echo = process.stderr } = {}) {
+export function runCommand(command, { cwd, timeoutSeconds = 600, log, echo = process.stderr, env } = {}) {
   return new Promise((resolve) => {
     const started = Date.now();
     if (log) mkdirSync(path.dirname(log), { recursive: true });
@@ -59,6 +59,7 @@ export function runCommand(command, { cwd, timeoutSeconds = 600, log, echo = pro
     }
     const child = spawn(command, {
       cwd,
+      ...(env && { env }),
       shell: true,
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: process.platform !== 'win32', // its own process group, so a timeout can kill all of it

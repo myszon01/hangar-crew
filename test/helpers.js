@@ -9,6 +9,13 @@ export const SCRIPTS = fileURLToPath(new URL('../packs/crew-core/skills/hangar-p
 const dirs = [];
 export const cleanup = () => dirs.splice(0).forEach((d) => rmSync(d, { recursive: true, force: true }));
 
+/** A temporary folder that `cleanup` removes. */
+export function tempDir(prefix = 'hangar-tmp-') {
+  const dir = mkdtempSync(path.join(tmpdir(), prefix));
+  dirs.push(dir);
+  return dir;
+}
+
 /** A throwaway git repository with one commit. */
 export function repo() {
   const dir = mkdtempSync(path.join(tmpdir(), 'hangar-test-'));

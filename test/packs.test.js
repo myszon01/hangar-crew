@@ -73,6 +73,7 @@ test('crew-core: the roles /plan and /build delegate to exist', async () => {
 
 const LANGUAGE_PACKS = {
   typescript: { languages: ['typescript', 'javascript'], skill: 'typescript-conventions', must: [/CI=true/, /--incremental false/, /\.tsbuildinfo/] },
+  terraform: { languages: ['terraform'], skill: 'terraform-conventions', must: [/command = plan/, /mock_provider/, /-junit-xml="\{report\}\/junit\.xml"/, /exits 0/, /init -backend=false/, /\.terraform\.lock\.hcl/, /tfstate/, /Never\*\* `terraform apply`/, /errored_test\.tfstate/, /hangar\.mjs try/, /never the whole\s+suite/, /data "external"/, /terraform_remote_state/] },
   java: { languages: ['java'], skill: 'java-conventions', must: [/\.\/mvnw/, /\.\/gradlew/, /--offline/, /--rerun/, /failIfNoSpecifiedTests/, /Tests run: 0/, /failsafe\.failIfNoSpecifiedTests/, /Never `-q`/, /target\/surefire-reports/, /build\/test-results\/test/] },
 };
 
@@ -88,12 +89,20 @@ for (const [name, want] of Object.entries(LANGUAGE_PACKS)) {
     const skill = readFileSync(path.join(root, name, 'skills', want.skill, 'SKILL.md'), 'utf8');
     for (const must of want.must) assert.match(skill, must);
     if (name === 'java') assert.doesNotMatch(skill, /mvnw -q|mvn -q/, 'a quiet Maven run hides whether tests ran');
+    if (name === 'terraform') {
+      assert.doesNotMatch(skill, /whole `terraform test/, 'checks never run the whole suite, which may apply');
+      for (const role of ['developer', 'tester']) assert.match(readFileSync(path.join(root, name, 'agents', `terraform-${role}.md`), 'utf8'), /hangar\.mjs try/, `terraform-${role} runs tests through the runner`);
+    }
     for (const agent of bundle.agents) {
       assert.match(agent.body, new RegExp(`\`${want.skill}\` skill`), `${agent.name} reads the conventions`);
       assert.match(agent.body, /crew-core/, `${agent.name} keeps crew-core's rules`);
     }
     const plan = demoPlan({ packs: ['crew-core', name] });
     Object.assign(plan.tasks[0], { owner: `${name}-developer`, tester: `${name}-tester`, reviewer: `${name}-reviewer` });
+    if (name === 'terraform') { // a Terraform plan runs only direct terraform commands
+      plan.tasks = [{ ...plan.tasks[0], files: ['main.tf'], testFiles: ['tests/main.tftest.hcl'], test: { command: 'terraform test -filter=tests/main.tftest.hcl -junit-xml="{report}/junit.xml"', report: { format: 'junit' } } }];
+      plan.checks = [{ name: 'fmt', command: 'terraform fmt -check -recursive' }];
+    }
     const pack = readPack(path.join(root, name));
     assert.deepEqual(checkPlan(plan, { packs: [pack] }).errors, []);
     Object.assign(plan.tasks[0], { owner: `${name}-tester` });
