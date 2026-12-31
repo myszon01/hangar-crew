@@ -144,7 +144,7 @@ test('repairHead rewrites a lost head from an intact chain and records who did i
     appendEvent(log, { type: 'check', name: 'b' });
     rmSync(headPath(log));
     assert.throws(() => readEvents(log), /does not match/);
-    const e = repairHead(log, { by: 'founder', summary: 'head lost in a copy' });
+    const e = repairHead(log, { by: 'maintainer', summary: 'head lost in a copy' });
     assert.equal(e.type, 'repair');
     assert.equal(e.previousHead, null);
     const events = readEvents(log);
@@ -152,7 +152,7 @@ test('repairHead rewrites a lost head from an intact chain and records who did i
     assert.deepEqual(reduce(plan, events).problems, []);
     // A broken chain is not repaired.
     writeFileSync(log, readFileSync(log, 'utf8').replace('"name":"a"', '"name":"x"'));
-    assert.throws(() => repairHead(log, { by: 'founder', summary: 's' }), /the log was edited/);
+    assert.throws(() => repairHead(log, { by: 'maintainer', summary: 's' }), /the log was edited/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

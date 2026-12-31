@@ -31,7 +31,7 @@ read-only in their tool lists, and part 2 shows Claude Code enforces that: it gi
   crew-core and typescript in the first, crew-core and terraform in the second. Nothing was published and
   nothing reached the network but the package registry.
 - Approvals were **SIMULATED**: `approve --by "SIMULATED approval (install trial, not a person)"`, through a
-  pseudo-terminal (`script`) typing the plan id, as the Founder allowed for scratch projects. The label is in
+  pseudo-terminal (`script`) typing the plan id, as the maintainer allowed for scratch projects. The label is in
   the plan's `approval.by`, which the run log's events are bound to by digest.
 - The script is [2026-12-31-real-install.sh](2026-12-31-real-install.sh); its whole output, with machine paths
   replaced by `<trial>` and `<repo>`, is [2026-12-31-real-install.log](2026-12-31-real-install.log).
