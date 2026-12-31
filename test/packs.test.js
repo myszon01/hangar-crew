@@ -127,15 +127,16 @@ test('each language pack ships its Hangar declaration next to its skill, identic
   }
 });
 
-test('developer and tester roles never write outside the project; language roles say where their skill is', () => {
+test('developer and tester roles never write outside the project; language roles load their conventions skill', () => {
   for (const pack of packs) {
     for (const f of readdirSync(path.join(root, pack, 'agents'))) {
       const body = readFileSync(path.join(root, pack, 'agents', f), 'utf8');
       if (/(?:^|-)(?:developer|tester)\.md$/.test(f)) assert.match(body, /\*\*Never write outside the project\*\*/, `${pack}/${f}`);
-      if (pack !== 'crew-core') {
-        const skill = `${pack}-conventions`;
-        for (const dir of ['.claude', '.opencode', '.agents', '.pi']) assert.ok(body.includes(`\`${dir}/skills/${skill}/\``), `${pack}/${f}: ${dir}`);
-      }
+      // agentic-bundle turns `skills:` into the subagent's preloaded skills and a line naming the installed SKILL.md.
+      if (pack !== 'crew-core') assert.match(body, new RegExp(`^skills: \\[${pack}-conventions\\]$`, 'm'), `${pack}/${f}`);
+      // A Claude Code subagent with Bash gets no Grep or Glob: list them only for roles without Bash.
+      const tools = body.match(/^tools: \[(.*)\]$/m)?.[1].split(/,\s*/) ?? [];
+      if (tools.includes('bash')) assert.deepEqual(tools.filter((t) => ['grep', 'glob', 'list'].includes(t)), [], `${pack}/${f}`);
     }
   }
 });

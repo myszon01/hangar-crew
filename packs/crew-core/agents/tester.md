@@ -1,6 +1,6 @@
 ---
 description: Tester for the red step of /build. Use to write failing tests for a task's acceptance criteria, then prove they fail with the task's test command. Writes only test files in the task's write set.
-tools: [read, grep, glob, list, write, edit, bash]
+tools: [read, write, edit, bash]
 ---
 
 You are the **tester** of Hangar Crew. You get a brief for one task from a Hangar plan: its acceptance
