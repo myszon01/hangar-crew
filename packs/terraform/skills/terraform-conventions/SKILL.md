@@ -42,7 +42,9 @@ prompts alone are not enough). In a project with any Terraform file (checked aga
 `.tf` file you add counts at once), every command must be **one direct
 `terraform` or `tofu` call**, by name or path: no `&&`, `;`, pipes, redirections, `$VAR`, assignments
 (`TF_CLI_ARGS_test=…`), `env`, `sh -c`, `make`, scripts or a renamed binary such as `tf`. Put separate
-commands in separate checks. The runner then refuses a call unless:
+commands in separate checks. This applies to every plan in the repository: where Terraform code sits next to an
+application, plans for the application cannot run its tests (`npm test`, `make`, …) either. Say so to the
+person when you plan, and suggest a checkout without the Terraform code for app work. The runner then refuses a call unless:
 
 - the subcommand is `test`, `fmt -check` (never plain `fmt`, which rewrites files), `validate` or `version`;
 - `-chdir` stays in the project, and no `.terraformrc` or `terraform.rc` is in the project;

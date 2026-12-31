@@ -9,7 +9,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
 import { couldNotRun, runCommand } from './exec.mjs';
-import { LEAK_MESSAGE, commandShape, infraFiles, infraFolders, infraInvocations, infraProblem, isInfraPlan, leakedState, resolveTool, scrubbedEnv, withProgram } from './infra-guard.mjs';
+import { LEAK_MESSAGE, commandShape, infraFiles, infraFolders, infraInvocations, infraProblem, isInfraPlan, leakedState, resolveTool, scrubbedEnv, sweepNoenv, withProgram } from './infra-guard.mjs';
 import { caseId, readReports } from './report.mjs';
 import {
   DEFAULT_OUTPUTS, checkPlanFile, extractBlock, isStr, limits, matchesNoCase, outputFolder, planDigest, readPack, taskDigest,
@@ -146,11 +146,16 @@ async function runAndWatch(ctx, command, { cwd = '.', timeoutSeconds = 600, log,
     else program = tool.program;
   }
   if (refused) note(refused);
-  const env = infra && !refused ? scrubbedEnv() : undefined;
-  const r = refused
-    ? { exitCode: null, timedOut: false, durationMs: 0, error: refused }
-    : await runCommand(program ? withProgram(command, program) : command, { cwd: abs, timeoutSeconds, log, ...(env && { env }) });
-  env?.dispose();
+  let env;
+  let r;
+  try {
+    if (infra && !refused) { sweepNoenv(); env = scrubbedEnv(); }
+    r = refused
+      ? { exitCode: null, timedOut: false, durationMs: 0, error: refused }
+      : await runCommand(program ? withProgram(command, program) : command, { cwd: abs, timeoutSeconds, log, ...(env && { env }) });
+  } finally {
+    env?.dispose();
+  }
   if (infraInvocations(command).length && !refused) {
     const leaked = infraFolders(command, abs).flatMap((d) => leakedState(ctx.root, d));
     if (leaked.length) { r.error = LEAK_MESSAGE(leaked); note(r.error); }

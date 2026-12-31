@@ -121,7 +121,13 @@ These gaps belong in agentic-bundle, not in workarounds here; they are tracked t
 - **Terraform guard.** In a project with any Terraform file, the runner runs only direct `terraform` or
   `tofu` calls (no scripts, `make`, `sh -c` or renamed binaries) of a program outside the project, refuses
   any that is not a filtered, plan-only test against mocked providers (or `fmt -check`, `validate`,
-  `version`), and runs every command without cloud credentials or `~/.terraformrc`. The cloud metadata service and the network remain reachable, and nothing stops a person
+  `version`), and runs every command without cloud credentials or `~/.terraformrc`.
+- **No app tests in a repository with Terraform.** That rule covers every plan in such a repository, not only
+  plans about Terraform. A Terraform file anywhere counts, even under `node_modules/`, and so does a link to a
+  folder outside the project. So in a monorepo that keeps an `infra/` folder next to the application, a plan
+  cannot run `npm test`, `make`, `pytest` or any other non-Terraform command. That is the price of failing
+  safe: the runner cannot tell whether a script or make target calls Terraform. Run app plans in a checkout
+  without the Terraform code for now. Scoping the rule to the folders a plan's tasks touch may come later. The cloud metadata service and the network remain reachable, and nothing stops a person
   from running an apply-mode test by hand.
 - **`hangar.mjs` is not a security boundary.** The terminal check on `approve` and `intervene`, the hash
   chain and the head file make accidents and casual edits visible; an agent that runs shell commands as you

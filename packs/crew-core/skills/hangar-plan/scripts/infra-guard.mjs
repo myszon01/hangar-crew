@@ -154,25 +154,40 @@ const INFRA_FILE = /\.(?:tf|tofu)$|\.(?:tftest|tofutest)\.hcl$|\.(?:tf|tofu|tfte
 export const isInfraPlan = (plan) => (plan.packs ?? []).includes('terraform')
   || (plan.tasks ?? []).some((t) => [...(t.files ?? []), ...(t.testFiles ?? [])].some((f) => typeof f === 'string' && INFRA_FILE.test(f)));
 
-const SCAN_LIMIT = 200000;
+const SCAN_LIMIT = 1000000;
 
 /**
  * Terraform files anywhere in the project (tracked, untracked or ignored), at most a few, or a note when the
- * project is too large to scan, which then counts as Terraform to be safe. Skips .git, .hangar, node_modules
- * and the providers that init downloads (.terraform/providers). A tester or developer can create a .tf file
- * after approval, so the runner asks again before every run.
+ * project is too large to scan, which then counts as Terraform to be safe. Skips only .git and the providers
+ * that init downloads (.terraform/providers). Links are not followed: a link to a folder counts as Terraform
+ * unless it leads to a folder inside the project that the scan reaches anyway. A tester or developer can create
+ * a .tf file after approval, so the runner asks again before every run.
  */
-export function infraFiles(root) {
+const SKIPPED = (r) => r === '.git' || r.endsWith('/.git') || /(?:^|\/)\.terraform\/providers$/.test(r);
+export function infraFiles(root, { limit = SCAN_LIMIT } = {}) {
   const found = [];
   let seen = 0;
+  let stop = false;
+  const linkProblem = (full, r) => {
+    let target;
+    try { if (!statSync(full).isDirectory()) return undefined; target = realpathSync.native(full); } catch { return undefined; }
+    const realRoot = realpathSync.native(root);
+    const relTarget = path.relative(realRoot, target).split(path.sep).join('/');
+    if (target !== realRoot && !inside(realRoot, target)) return `${r} (a link to a folder outside the project, so it is treated as holding Terraform code)`;
+    if (relTarget.split('/').some((_, i, a) => SKIPPED(a.slice(0, i + 1).join('/')))) return `${r} (a link into ${relTarget}, which is not scanned, so it is treated as holding Terraform code)`;
+    return undefined;
+  };
   const walk = (dir, rel) => {
     for (const e of readdirSync(dir, { withFileTypes: true })) {
-      if (found.length >= 3) return;
-      if (++seen > SCAN_LIMIT) { found.push(`(more than ${SCAN_LIMIT} files, so it is treated as holding Terraform code)`); return; }
+      if (stop || found.length >= 3) return;
+      if (++seen > limit) { found.push(`(more than ${limit} files, so it is treated as holding Terraform code)`); stop = true; return; }
       const r = rel ? `${rel}/${e.name}` : e.name;
-      if (e.isDirectory() && !e.isSymbolicLink()) {
-        if (e.name === '.git' || e.name === 'node_modules' || r === '.hangar' || /(?:^|\/)\.terraform\/providers$/.test(r)) continue;
-        walk(path.join(dir, e.name), r);
+      const full = path.join(dir, e.name);
+      if (e.isSymbolicLink()) {
+        if (INFRA_FILE.test(e.name)) found.push(r);
+        else { const why = linkProblem(full, r); if (why) found.push(why); }
+      } else if (e.isDirectory()) {
+        if (!SKIPPED(r)) walk(full, r);
       } else if (INFRA_FILE.test(e.name)) found.push(r);
     }
   };
@@ -468,9 +483,21 @@ const DROP = /^(?:AWS_|ARM_|AZURE_|GOOGLE_|GCLOUD_|CLOUDSDK_|DIGITALOCEAN_|HCLOU
  * config removed, credential files pointed at nothing. Not a sandbox: the cloud metadata service, other
  * credential files and the network remain, which is why the plan-only check above is the main guard.
  */
+const NOENV = 'hangar-noenv-';
+/** Removes the empty folders of runs that were killed before they could clean up (older than a day). */
+export function sweepNoenv(now = Date.now()) {
+  try {
+    for (const name of readdirSync(tmpdir())) {
+      if (!name.startsWith(NOENV)) continue;
+      const dir = path.join(tmpdir(), name);
+      try { if (now - lstatSync(dir).mtimeMs > 86400000) rmSync(dir, { recursive: true, force: true }); } catch { /* another runner's, or gone */ }
+    }
+  } catch { /* no temp folder to read: nothing to sweep */ }
+}
+
 export function scrubbedEnv(env = process.env) {
   const out = Object.fromEntries(Object.entries(env).filter(([k]) => !DROP.test(k)));
-  const empty = mkdtempSync(path.join(tmpdir(), 'hangar-noenv-'));
+  const empty = mkdtempSync(path.join(tmpdir(), NOENV));
   // An empty CLI configuration, so ~/.terraformrc (dev_overrides, credentials, plugin_cache_dir) is not read.
   writeFileSync(path.join(empty, 'terraformrc'), '');
   const cleaned = {
