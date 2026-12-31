@@ -73,6 +73,7 @@ test('crew-core: the roles /plan and /build delegate to exist', async () => {
 
 const LANGUAGE_PACKS = {
   typescript: { languages: ['typescript', 'javascript'], skill: 'typescript-conventions', must: [/CI=true/, /--incremental false/, /\.tsbuildinfo/] },
+  terraform: { languages: ['terraform'], skill: 'terraform-conventions', must: [/command = plan/, /mock_provider/, /-junit-xml="\{report\}\/junit\.xml"/, /exits 0/, /init -backend=false/, /\.terraform\.lock\.hcl/, /tfstate/, /Never\*\* `terraform apply`/] },
   java: { languages: ['java'], skill: 'java-conventions', must: [/\.\/mvnw/, /\.\/gradlew/, /--offline/, /--rerun/, /failIfNoSpecifiedTests/, /Tests run: 0/, /failsafe\.failIfNoSpecifiedTests/, /Never `-q`/, /target\/surefire-reports/, /build\/test-results\/test/] },
 };
 

@@ -1,0 +1,56 @@
+{
+  "name": "terraform",
+  "version": "0.1.0",
+  "description": "Hangar Crew Terraform pack: Terraform developer, tester and reviewer roles for the crew-core build loop, and the offline, plan-only conventions they follow.",
+  "author": {
+    "name": "myszon01"
+  },
+  "license": "MIT",
+  "repository": "https://github.com/myszon01/hangar-crew",
+  "keywords": [
+    "hangar-pack",
+    "hangar-crew",
+    "terraform",
+    "hcl",
+    "infrastructure-as-code",
+    "tdd",
+    "subagents"
+  ],
+  "targets": [
+    "claude",
+    "opencode",
+    "pi",
+    "codex"
+  ],
+  "npm": {
+    "scope": "@myszon01"
+  },
+  "hangar": {
+    "requires": [
+      "crew-core"
+    ],
+    "roles": [
+      {
+        "name": "terraform-developer",
+        "fills": "owner",
+        "languages": [
+          "terraform"
+        ]
+      },
+      {
+        "name": "terraform-tester",
+        "fills": "tester",
+        "languages": [
+          "terraform"
+        ]
+      },
+      {
+        "name": "terraform-reviewer",
+        "fills": "reviewer",
+        "languages": [
+          "terraform"
+        ]
+      }
+    ]
+  }
+}
