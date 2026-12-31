@@ -108,11 +108,12 @@ replaced):
   '*typescript-conventions/SKILL.md'` and the reviewer globbed `~/.claude/**`. The agent files say "read the
   `typescript-conventions` skill" without a path, and subagents have no `Skill` tool. Claude Code blocked
   both searches outside the project. This is a gap for agentic-bundle (preload the skill for the agent, or
-  give the installed path), not a pack fix. *Since #13:* the language roles name the installed skill folders as
-  a stopgap until agentic-bundle does.
+  give the installed path), not a pack fix. *Since agentic-bundle 0.2.2:* each language role lists its skill in
+  `skills:`, which Claude Code preloads, and its prompt names the installed `SKILL.md`.
 - **Unknown tool names are dropped without a word.** `LS` does not exist in this Claude Code, and `TodoWrite`
   was not given either. For roles with `Bash`, `Grep` and `Glob` were not offered (search goes through
-  `Bash`). agentic-bundle could warn about names a target does not have.
+  `Bash`). agentic-bundle could warn about names a target does not have. *Since 0.2.2:* it writes `list` as
+  `Glob`, warns about both cases, and the roles with `bash` no longer list `grep`, `glob` or `list`.
 - **`Bash(node *)` is wider than it looks.** Claude Code refused writes outside the project through `Write`,
   `mkdir` and `find`, but the developer's `node --test … --test-reporter-destination=/tmp/…` wrote a JUnit file
   to `/tmp`, because any `node` command is allowed. A tighter allowlist names the script
