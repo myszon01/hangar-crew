@@ -373,3 +373,20 @@ test('report.path never deletes anything but report XML, never through a link, n
   assert.ok(!existsSync(path.join(dir, 'target/surefire-reports/TEST-old.xml')));
   assert.ok(existsSync(path.join(dir, 'target/surefire-reports/old.txt')));
 });
+
+test('with no file or class in the report and no test failing by name at red, green needs a test named for an acceptance id', () => {
+  const { dir, write } = fakeRepo();
+  hangar(dir, 'start', PLAN, 'T1');
+  // A compile-only red: no report, and the task creates src/greet.mjs.
+  write('test/greet.test.mjs', spec(1, [], { report: false }));
+  assert.equal(hangar(dir, 'red', PLAN, 'T1').status, 0);
+  assert.equal(lastEvent(dir, 'red').redKind, 'compile');
+  // Other files' tests pass, the new file never loaded: not green.
+  write('src/greet.mjs', spec(0, [{ name: 'some other test', status: 'passed' }], { nofile: true }));
+  let r = hangar(dir, 'green', PLAN, 'T1');
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /no passing test is named for an acceptance criterion \(T1\.A1\), so nothing shows the task's own tests ran/);
+  write('src/greet.mjs', spec(0, [{ name: 'some other test', status: 'passed' }, { name: 'T1.A1 greets by name', status: 'passed' }], { nofile: true }));
+  r = hangar(dir, 'green', PLAN, 'T1');
+  assert.equal(r.status, 0, r.stderr);
+});
