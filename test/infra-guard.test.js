@@ -308,7 +308,8 @@ test('a project with Terraform files anywhere is infrastructure, at every run: g
   write('.hangar/plans/greeting.md', planMarkdown(approved(plan)));
   let r = hangar(dir, 'check', '.hangar/plans/greeting.md');
   assert.equal(r.status, 1);
-  assert.match(r.stderr, /T1 test: the project holds Terraform code \(infra\/main\.tf\), so every command must be one direct terraform or tofu call/);
+  assert.match(r.stderr, /^error: T1 test: the project holds Terraform code \(infra\/main\.tf\), so every command must be one direct terraform or tofu call/m);
+  assert.doesNotMatch(r.stderr, /run log: T1 test/, 'not a run log problem');
   hangar(dir, 'start', '.hangar/plans/greeting.md', 'T1');
   write('infra/tests/a.tftest.hcl', 'run "x" {}\n');
   r = hangar(dir, 'red', '.hangar/plans/greeting.md', 'T1');

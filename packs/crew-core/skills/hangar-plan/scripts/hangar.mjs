@@ -386,9 +386,8 @@ const commands = {
     }
     const errors = [...ctx.state.problems];
     const files = isInfraPlan(ctx.plan) ? [] : infraFiles(ctx.root);
-    for (const n of files.length ? infraRefusals(ctx.plan, files) : []) {
-      errors.push(`${n}: the project holds Terraform code (${files.join(', ')}), so every command must be one direct terraform or tofu call`);
-    }
+    const refusals = files.length ? infraRefusals(ctx.plan, files) : [];
+    for (const n of refusals) note(`error: ${n}: the project holds Terraform code (${files.join(', ')}), so every command must be one direct terraform or tofu call`);
     if (runStatus(ctx.plan, ctx.state) === 'not-started') {
       const present = new Set(listFiles(ctx.root).map((f) => outputFolder(f).toLowerCase()));
       for (const g of ctx.plan.outputs ?? []) {
@@ -402,7 +401,7 @@ const commands = {
       if (s.status === 'done' && lastDigest && lastDigest !== taskDigest(t)) errors.push(`${t.id} is done; a replan must not change it`);
     }
     errors.forEach((e) => note(`error: run log: ${e}`));
-    if (errors.length) return 1;
+    if (errors.length || refusals.length) return 1;
     note(`✓ ${file}: ${ctx.plan.id} revision ${ctx.plan.revision}, ${ctx.plan.status}, ${ctx.plan.tasks.length} task(s), run ${runStatus(ctx.plan, ctx.state)}`);
     return 0;
   },

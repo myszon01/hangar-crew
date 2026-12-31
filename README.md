@@ -147,7 +147,11 @@ These gaps belong in agentic-bundle, not in workarounds here; they are tracked t
   a stored hash only when size, inode, mtime and ctime all match, and ctime is safely older than the cache
   (git's racy-file rule), since ctime cannot be set back without changing the clock. Not built yet.
 - **Live agents.** `/build` has been run end to end with the roles as subagents, but not yet in a Claude Code
-  session that loads `.claude/agents` and enforces their tool lists itself. Per-task worktrees are not built.
+  session that loads `.claude/agents` and enforces their tool lists itself
+  ([install trial](docs/trials/2026-12-31-real-install.md), part 1). Per-task worktrees are not built.
+- **Write sets are checked after the fact.** Agent tool lists name tools, not folders, so the tester and the
+  developer can both edit any file. `hangar.mjs` catches a tester's change outside `testFiles` at red and a
+  developer's change to the tests at green, and refuses or escalates, but only once the file has changed.
 - **Rework red** accepts any change to the tests, including a weaker one. The reviewer catches that: its brief
   shows the test changes since its last review, next to the diff from the task's start.
 - **Run output.** A run may create files only in output folders: `coverage/`, `junit/` and the folders the
