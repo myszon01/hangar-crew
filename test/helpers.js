@@ -48,7 +48,7 @@ export function hangar(cwd, ...args) {
 export const planMarkdown = (plan) => `# ${plan.title}\n\nProse for people.\n\n\`\`\`json hangar-plan\n${JSON.stringify(plan, null, 2)}\n\`\`\`\n`;
 
 /** Approve a plan the way Agent Hangar or `hangar.mjs approve` does. */
-export const approved = (plan, by = 'founder') => ({
+export const approved = (plan, by = 'maintainer') => ({
   ...plan, status: 'approved', approval: { by, at: '2026-12-30T10:00:00Z', revision: plan.revision, digest: planDigest(plan) },
 });
 

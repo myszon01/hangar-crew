@@ -286,12 +286,12 @@ test('a finding a person overrode needs no answer from the owner', () => {
   assert.equal(hangar(dir, 'green', PLAN, 'T1').status, 0);
   assert.equal(hangar(dir, 'review', PLAN, 'T1', '-', { input: CHANGES }).status, 3);
   // What `hangar.mjs intervene` records once the person confirms at the terminal (test setup).
-  const iv = { id: 'T1.I1', at: '2026-12-30T10:00:00Z', by: 'founder', action: 'guidance', note: 'Keep the period.', grantRounds: 1, overrides: ['T1.R1.F1'] };
+  const iv = { id: 'T1.I1', at: '2026-12-30T10:00:00Z', by: 'maintainer', action: 'guidance', note: 'Keep the period.', grantRounds: 1, overrides: ['T1.R1.F1'] };
   const plan = approved(demoPlan({ limits: { maxReviewRounds: 1 } }));
-  appendEvent(path.join(dir, '.hangar/runs/greeting.jsonl'), { type: 'intervene', by: 'founder', intervention: iv, task: 'T1',
+  appendEvent(path.join(dir, '.hangar/runs/greeting.jsonl'), { type: 'intervene', by: 'maintainer', intervention: iv, task: 'T1',
     taskDigest: taskDigest(plan.tasks[0]), revision: 1, digest: plan.approval.digest });
   assert.deepEqual(taskState(dir, 'T1').openFindings, []);
-  assert.match(hangar(dir, 'brief', PLAN, 'T1', '--role', 'owner').stdout, /T1\.R1\.F1 .*overridden by founder/);
+  assert.match(hangar(dir, 'brief', PLAN, 'T1', '--role', 'owner').stdout, /T1\.R1\.F1 .*overridden by maintainer/);
   const r = hangar(dir, 'green', PLAN, 'T1');
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(checkOverrides(events(dir), 'T1', ['T1.R1.F1']), []);
@@ -325,8 +325,8 @@ export const greet = (n) => \`Hello, \${n}!\`;
   assert.deepEqual(events(dir).at(-2).wrote, ['test/greet.test.mjs']);
   // Even after a person lets it go on, the weakened test still counts as a change to the tests.
   const plan = approved(demoPlan());
-  appendEvent(path.join(dir, '.hangar/runs/greeting.jsonl'), { type: 'intervene', by: 'founder', task: 'T1', taskDigest: taskDigest(plan.tasks[0]),
-    revision: 1, digest: plan.approval.digest, intervention: { id: 'T1.I1', at: '2026-12-30T10:00:00Z', by: 'founder', action: 'guidance', note: 'Do not touch tests.' } });
+  appendEvent(path.join(dir, '.hangar/runs/greeting.jsonl'), { type: 'intervene', by: 'maintainer', task: 'T1', taskDigest: taskDigest(plan.tasks[0]),
+    revision: 1, digest: plan.approval.digest, intervention: { id: 'T1.I1', at: '2026-12-30T10:00:00Z', by: 'maintainer', action: 'guidance', note: 'Do not touch tests.' } });
   write('src/greet.mjs', "export const greet = (n) => `Hello, ${n}!`;\n");
   r = hangar(dir, 'green', PLAN, 'T1');
   assert.equal(r.status, 3, r.stderr);
@@ -398,7 +398,7 @@ test('release drops a plan\'s pinned snapshots; repair-head needs a person at a 
     assert.match(out.stderr, /interactive terminal/);
   }
   // What `hangar.mjs abandon` records once the person confirms at the terminal (test setup).
-  appendEvent(path.join(dir, '.hangar/runs/greeting.jsonl'), { type: 'abandon', by: 'founder', revision: 1 });
+  appendEvent(path.join(dir, '.hangar/runs/greeting.jsonl'), { type: 'abandon', by: 'maintainer', revision: 1 });
   r = hangar(dir, 'release', PLAN);
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stderr, /released 1 pinned snapshot/);
@@ -408,8 +408,8 @@ test('release drops a plan\'s pinned snapshots; repair-head needs a person at a 
   write(path.join(dir, PLAN), planMarkdown(approved(demoPlan())));
   const check = hangar(dir, 'check', PLAN);
   assert.equal(check.status, 1);
-  assert.match(check.stderr, /founder abandoned this plan, but its file now says "approved"/);
-  assert.match(hangar(dir, 'red', PLAN, 'T1').stderr, /was abandoned by founder/);
+  assert.match(check.stderr, /maintainer abandoned this plan, but its file now says "approved"/);
+  assert.match(hangar(dir, 'red', PLAN, 'T1').stderr, /was abandoned by maintainer/);
 });
 
 test('plan outputs live only in folders of their own, and the approval prompt lists them', () => {
