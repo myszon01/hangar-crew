@@ -4,7 +4,7 @@
 
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { commandShape, isInfraPlan } from './infra-guard.mjs';
 import { matches, projectRoot } from './worktree.mjs';
@@ -183,6 +183,32 @@ export function readPack(dir) {
   return { name: manifest.name, requires: manifest.hangar?.requires ?? [], roles: manifest.hangar?.roles ?? [] };
 }
 
+/**
+ * The packs installed in a project, read from agentic-bundle's install records (.agentic-bundle/*.json): each
+ * language pack ships its Hangar declaration as hangar-pack.json next to its skill. Lets `check` verify pack
+ * roles without --pack. Only files the records list, inside the project, are read; anything unreadable is
+ * skipped, so a missing pack shows up as "not checked", never as a pass.
+ */
+export function installedPacks(root) {
+  const found = new Map();
+  let records = [];
+  try { records = readdirSync(path.join(root, '.agentic-bundle')).filter((f) => f.endsWith('.json')).sort(); } catch { return []; }
+  for (const r of records) {
+    let files = [];
+    try { files = JSON.parse(readFileSync(path.join(root, '.agentic-bundle', r), 'utf8')).files ?? []; } catch { continue; }
+    for (const f of files) {
+      if (typeof f !== 'string' || !f.endsWith('/hangar-pack.json') || path.isAbsolute(f) || f.split('/').includes('..')) continue;
+      try {
+        const m = JSON.parse(readFileSync(path.join(root, f), 'utf8'));
+        if (typeof m.name === 'string' && Array.isArray(m.roles) && !found.has(m.name)) {
+          found.set(m.name, { name: m.name, requires: m.requires ?? [], roles: m.roles, from: f });
+        }
+      } catch { /* not readable: the pack stays unchecked */ }
+    }
+  }
+  return [...found.values()];
+}
+
 function roleRegistry(plan, packs) {
   const known = new Map([[CREW_CORE.name, CREW_CORE], ...packs.map((p) => [p.name, p])]);
   const roles = new Map();
@@ -352,7 +378,7 @@ export function checkPlan(plan, { packs = [] } = {}) {
       return;
     }
     const owner = (plan.packs ?? []).find((p) => name.startsWith(`${p}-`));
-    if (owner && unknownPacks.includes(owner)) warnings.push(`${where}: "${name}" not checked: pack "${owner}" was not given (--pack <dir>)`);
+    if (owner && unknownPacks.includes(owner)) warnings.push(`${where}: "${name}" not checked: pack "${owner}" was not given (--pack <dir>) and is not installed here`);
     else errors.push(`${where}: no role "${name}" in the plan's packs (${(plan.packs ?? ['crew-core']).join(', ')})`);
   };
 

@@ -1,0 +1,32 @@
+{
+  "name": "typescript",
+  "requires": [
+    "crew-core"
+  ],
+  "roles": [
+    {
+      "name": "typescript-developer",
+      "fills": "owner",
+      "languages": [
+        "typescript",
+        "javascript"
+      ]
+    },
+    {
+      "name": "typescript-tester",
+      "fills": "tester",
+      "languages": [
+        "typescript",
+        "javascript"
+      ]
+    },
+    {
+      "name": "typescript-reviewer",
+      "fills": "reviewer",
+      "languages": [
+        "typescript",
+        "javascript"
+      ]
+    }
+  ]
+}

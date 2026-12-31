@@ -1,0 +1,29 @@
+{
+  "name": "terraform",
+  "requires": [
+    "crew-core"
+  ],
+  "roles": [
+    {
+      "name": "terraform-developer",
+      "fills": "owner",
+      "languages": [
+        "terraform"
+      ]
+    },
+    {
+      "name": "terraform-tester",
+      "fills": "tester",
+      "languages": [
+        "terraform"
+      ]
+    },
+    {
+      "name": "terraform-reviewer",
+      "fills": "reviewer",
+      "languages": [
+        "terraform"
+      ]
+    }
+  ]
+}

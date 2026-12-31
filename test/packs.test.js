@@ -118,3 +118,24 @@ test('no prompt, skill or spec example runs a bare npx (it downloads missing pac
     assert.doesNotMatch(text, /[`"]npx /, f);
   }
 });
+
+test('each language pack ships its Hangar declaration next to its skill, identical to bundle.json', () => {
+  for (const pack of packs.filter((p) => p !== 'crew-core')) {
+    const manifest = JSON.parse(readFileSync(path.join(root, pack, 'bundle.json'), 'utf8'));
+    const shipped = JSON.parse(readFileSync(path.join(root, pack, 'skills', `${pack}-conventions`, 'hangar-pack.json'), 'utf8'));
+    assert.deepEqual(shipped, { name: manifest.name, requires: manifest.hangar.requires ?? [], roles: manifest.hangar.roles }, pack);
+  }
+});
+
+test('developer and tester roles never write outside the project; language roles say where their skill is', () => {
+  for (const pack of packs) {
+    for (const f of readdirSync(path.join(root, pack, 'agents'))) {
+      const body = readFileSync(path.join(root, pack, 'agents', f), 'utf8');
+      if (/(?:^|-)(?:developer|tester)\.md$/.test(f)) assert.match(body, /\*\*Never write outside the project\*\*/, `${pack}/${f}`);
+      if (pack !== 'crew-core') {
+        const skill = `${pack}-conventions`;
+        for (const dir of ['.claude', '.opencode', '.agents', '.pi']) assert.ok(body.includes(`\`${dir}/skills/${skill}/\``), `${pack}/${f}: ${dir}`);
+      }
+    }
+  }
+});

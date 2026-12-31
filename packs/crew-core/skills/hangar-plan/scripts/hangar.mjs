@@ -12,7 +12,7 @@ import { couldNotRun, runCommand } from './exec.mjs';
 import { LEAK_MESSAGE, commandShape, infraFiles, infraFolders, infraInvocations, infraProblem, isInfraPlan, leakedState, resolveTool, scrubbedEnv, sweepNoenv, withProgram } from './infra-guard.mjs';
 import { caseId, readReports } from './report.mjs';
 import {
-  DEFAULT_OUTPUTS, checkPlanFile, extractBlock, isStr, limits, matchesNoCase, outputFolder, planDigest, readPack, taskDigest,
+  DEFAULT_OUTPUTS, checkPlanFile, extractBlock, isStr, limits, matchesNoCase, outputFolder, installedPacks, planDigest, readPack, taskDigest,
   writePlanFile,
 } from './plan.mjs';
 import {
@@ -83,7 +83,8 @@ const note = (s) => process.stderr.write(`${s}\n`);
 
 function load(planFile, opts = {}) {
   if (!planFile) throw new Usage('give the plan file');
-  const packs = (opts.pack ?? []).map(readPack);
+  // --pack <dir> (a pack's source) overrides what agentic-bundle installed in the project.
+  const packs = opts.pack?.length ? opts.pack.map(readPack) : installedPacks(projectRoot(path.dirname(path.resolve(planFile))));
   const { plan, errors, warnings } = checkPlanFile(planFile, { packs });
   if (errors.length) {
     warnings.forEach((w) => note(`warning: ${w}`));
