@@ -108,16 +108,20 @@ replaced):
   '*typescript-conventions/SKILL.md'` and the reviewer globbed `~/.claude/**`. The agent files say "read the
   `typescript-conventions` skill" without a path, and subagents have no `Skill` tool. Claude Code blocked
   both searches outside the project. This is a gap for agentic-bundle (preload the skill for the agent, or
-  give the installed path), not a pack fix.
+  give the installed path), not a pack fix. *Since #13:* the language roles name the installed skill folders as
+  a stopgap until agentic-bundle does.
 - **Unknown tool names are dropped without a word.** `LS` does not exist in this Claude Code, and `TodoWrite`
   was not given either. For roles with `Bash`, `Grep` and `Glob` were not offered (search goes through
   `Bash`). agentic-bundle could warn about names a target does not have.
 - **`Bash(node *)` is wider than it looks.** Claude Code refused writes outside the project through `Write`,
   `mkdir` and `find`, but the developer's `node --test … --test-reporter-destination=/tmp/…` wrote a JUnit file
   to `/tmp`, because any `node` command is allowed. A tighter allowlist names the script
-  (`Bash(node .claude/skills/hangar-plan/scripts/hangar.mjs *)`) and the test command.
+  (`Bash(node .claude/skills/hangar-plan/scripts/hangar.mjs *)`) and the test command. *Since #13:* the
+  README gives that allowlist ([Running Claude Code without prompts](../../README.md#running-claude-code-without-prompts)),
+  and the developer and tester prompts forbid writing outside the project.
 - **Compound commands need approval.** Many first attempts were refused because they chained commands
   (`…; echo "exit $?"`) or used `$(…)`. The roles retried with single commands. Expected with a narrow
   allowlist, but it costs turns.
 - **`check` cannot check pack roles in an installed project.** It warns that `typescript-*` roles are not
-  checked because `--pack` was not given, though the installed manifests are in `.agentic-bundle/`.
+  checked because `--pack` was not given, though the installed manifests are in `.agentic-bundle/`. *Since #13:*
+  `check` reads the installed packs' roles from there.
