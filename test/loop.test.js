@@ -6,7 +6,7 @@ import { after, test } from 'node:test';
 import { approvalSummary } from '../packs/crew-core/skills/hangar-plan/scripts/hangar.mjs';
 import { checkPlan, planDigest, taskDigest } from '../packs/crew-core/skills/hangar-plan/scripts/plan.mjs';
 import { appendEvent, checkOverrides, repairHead } from '../packs/crew-core/skills/hangar-plan/scripts/runlog.mjs';
-import { GREET_TEST, NODE_TEST, approved, cleanup, demoPlan, hangar, planMarkdown, repo } from './helpers.js';
+import { GREET_TEST, NODE_TEST, approved, cleanup, demoPlan, hangar, planMarkdown, repo, tempDir } from './helpers.js';
 
 after(cleanup);
 const PLAN = '.hangar/plans/greeting.md';
@@ -356,7 +356,10 @@ test('snapshots stay pinned through git gc while the plan runs, and are released
 
 test('check warns about a link that leads outside the project', { skip: process.platform === 'win32' && 'symlinks need privileges on Windows' }, () => {
   const { dir } = setup();
-  symlinkSync(tmpdir(), path.join(dir, 'outside'));
+  // A link to a file: a link to a folder outside makes the project count as Terraform (see infra-guard.test.js).
+  const target = path.join(tempDir('hangar-outside-'), 'notes.txt');
+  write(target, 'x');
+  symlinkSync(target, path.join(dir, 'outside'));
   const r = hangar(dir, 'check', PLAN);
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stderr, /outside is a link that leads outside the project/);

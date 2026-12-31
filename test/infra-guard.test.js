@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
-import { commandShape, infraInvocations, infraProblem, isInfraPlan, parseHcl, resolveTool, scrubbedEnv, withProgram } from '../packs/crew-core/skills/hangar-plan/scripts/infra-guard.mjs';
+import { commandShape, infraFiles, infraInvocations, infraProblem, isInfraPlan, parseHcl, resolveTool, scrubbedEnv, sweepNoenv, withProgram } from '../packs/crew-core/skills/hangar-plan/scripts/infra-guard.mjs';
 import { approved, cleanup, demoPlan, hangar, planMarkdown, repo } from './helpers.js';
 
 after(cleanup);
@@ -360,4 +360,34 @@ test('-chdir, fmt, a project .terraformrc and the program that would run are all
   const text = approvalSummary(plan, 'sha256:x', { root, files: [] });
   assert.ok(text.includes(`check fmt:  ${FAKE_TF} fmt -check\n      runs ${realpathSync.native(FAKE_PATH)}\n      guarded: fmt only`), text);
   assert.match(withProgram('terraform test -filter=a', '/opt/tf/terraform'), process.platform === 'win32' ? /^"\/opt\/tf\/terraform" test -filter=a$/ : /^'\/opt\/tf\/terraform' test -filter=a$/);
+});
+
+test('Terraform in node_modules or .hangar, or behind a link to a folder outside, counts; a link inside does not', { skip: process.platform === 'win32' && 'symlinks need privileges on Windows' }, () => {
+  const make = (files) => project(Object.fromEntries(files.map((f) => [f, 'resource "aws_instance" "x" {}\n'])));
+  assert.deepEqual(infraFiles(make(['node_modules/mod/main.tf'])), ['node_modules/mod/main.tf']);
+  assert.deepEqual(infraFiles(make(['.hangar/x/main.tf'])), ['.hangar/x/main.tf']);
+  assert.deepEqual(infraFiles(make(['.terraform/providers/p/x.tf', '.git/x.tf', 'README.md'])), [], 'only .git and downloaded providers are skipped');
+  const outside = make(['main.tf']);
+  const root = make(['README.md']);
+  symlinkSync(outside, path.join(root, 'linked'));
+  assert.match(infraFiles(root).join(), /linked \(a link to a folder outside the project/);
+  const workspace = make(['packages/a/index.js']);
+  mkdirSync(path.join(workspace, 'node_modules'));
+  symlinkSync(path.join(workspace, 'packages/a'), path.join(workspace, 'node_modules/a'));
+  assert.deepEqual(infraFiles(workspace), [], 'a workspace link inside the project is scanned where it leads');
+  mkdirSync(path.join(workspace, '.terraform/providers'), { recursive: true });
+  symlinkSync(path.join(workspace, '.terraform/providers'), path.join(workspace, 'p'));
+  assert.match(infraFiles(workspace).join(), /p \(a link into \.terraform\/providers, which is not scanned/);
+});
+
+test('stale empty-environment folders are swept, and the scan stops once at its limit', () => {
+  const stale = mkdtempSync(path.join(tmpdir(), 'hangar-noenv-'));
+  const fresh = mkdtempSync(path.join(tmpdir(), 'hangar-noenv-'));
+  made.push(fresh);
+  utimesSync(stale, new Date(Date.now() - 2 * 86400000), new Date(Date.now() - 2 * 86400000));
+  sweepNoenv();
+  assert.ok(!existsSync(stale) && existsSync(fresh));
+  const big = project({ 'README.md': 'x' });
+  for (let d = 0; d < 3; d++) mkdirSync(path.join(big, `d${d}`));
+  assert.deepEqual(infraFiles(big, { limit: 2 }), ['(more than 2 files, so it is treated as holding Terraform code)']);
 });

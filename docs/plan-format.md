@@ -380,8 +380,8 @@ Flags that write a report, for common runners (`{report}` as above):
 A test or check command can create, change or destroy real infrastructure with the credentials of the machine
 it runs on, and red runs before any review. A plan is an **infrastructure plan** when it uses the `terraform`
 pack, a task's `files` or `testFiles` include `*.tf`, `*.tofu` or `*.tftest.hcl` files, or the project
-holds such a file (or `*.tofutest.hcl`, `*.tf.json`) anywhere, tracked, untracked or ignored, outside `.git`,
-`.hangar`, `node_modules` and `.terraform/providers`. The runner looks again before every run, since a role
+holds such a file (or `*.tofutest.hcl`, `*.tf.json`) anywhere, tracked, untracked or ignored, outside `.git`
+and `.terraform/providers`, or a link to a folder outside the project or into those two. The runner looks again before every run, since a role
 can add a Terraform file after approval; a project too large to scan counts as one. In an
 infrastructure plan, every test and check command MUST be exactly one direct `terraform` or `tofu` call (by
 name or path): no shell operators, pipes, redirections, `$`, backticks, variable assignments or wrappers
