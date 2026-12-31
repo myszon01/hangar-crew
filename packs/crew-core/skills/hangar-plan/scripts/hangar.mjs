@@ -9,6 +9,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
 import { couldNotRun, runCommand } from './exec.mjs';
+import { LEAK_MESSAGE, infraFolders, infraInvocations, infraProblem, leakedState, scrubbedEnv } from './infra-guard.mjs';
 import { caseId, readReports } from './report.mjs';
 import {
   DEFAULT_OUTPUTS, checkPlanFile, extractBlock, isStr, limits, matchesNoCase, outputFolder, planDigest, readPack, taskDigest,
@@ -35,6 +36,7 @@ Reading (any time)
 
 Running (the runner only; approved plans only; each call appends to .hangar/runs/<plan-id>.jsonl)
   start <plan> <task> [--assign role=agent[:model]]... [--worktree <path> --branch <name>]
+  try <plan> <task>                 run the task's test command as red and green would, and record nothing
   red <plan> <task>                 run the task's test command; proven by a non-zero exit code
   green <plan> <task> [--response <file|->]
                                     run it again; proven by exit code 0
@@ -125,14 +127,26 @@ const logFile = (ctx, task, phase) => path.join(runDir(ctx.root), ctx.plan.id, `
 /** Run a command, and find the files it wrote by snapshotting the tree before and after. */
 async function runAndWatch(ctx, command, { cwd = '.', timeoutSeconds = 600, log }) {
   const tree = ctx.snap(); // before the run: the code that is tested, not what the run writes
-  const r = await runCommand(command, { cwd: path.join(ctx.root, cwd), timeoutSeconds, log });
+  const abs = path.join(ctx.root, cwd);
+  // Terraform and OpenTofu run only as plan-only tests against mocked providers, with cloud credentials
+  // removed from the environment; anything else is refused before it starts.
+  const infra = infraInvocations(command).length > 0;
+  const refused = infra ? infraProblem(command, { root: ctx.root, cwd: abs }) : undefined;
+  if (refused) note(refused);
+  const r = refused
+    ? { exitCode: null, timedOut: false, durationMs: 0, error: refused }
+    : await runCommand(command, { cwd: abs, timeoutSeconds, log, ...(infra && { env: scrubbedEnv() }) });
+  if (infra && !refused) {
+    const leaked = infraFolders(command, abs).flatMap((d) => leakedState(ctx.root, d));
+    if (leaked.length) { r.error = LEAK_MESSAGE(leaked); note(r.error); }
+  }
   const after = ctx.snap();
   const wrote = changedFiles(ctx.root, tree, after);
   if (wrote.length) {
     note(`the run wrote ${wrote.join(', ')}. Only new files in output folders (${DEFAULT_OUTPUTS.join(', ')} and the plan's "outputs") count as output; anything else is a change to the tests. Put real output in .gitignore or in an output folder.`);
   }
   return { tree, run: {
-    command, cwd, exitCode: r.exitCode, timedOut: r.timedOut, durationMs: r.durationMs, log: relToRoot(ctx.root, log),
+    command, cwd, exitCode: r.exitCode, timedOut: r.timedOut, durationMs: r.durationMs, log: refused ? null : relToRoot(ctx.root, log),
     ...(r.error && { error: r.error }), ...(r.notFound && { notFound: true }), wrote, after,
   } };
 }
@@ -446,6 +460,18 @@ const commands = {
     record(ctx, task, { type: 'start', by: 'runner', tree, ...(Object.keys(assignees).length && { assignees }), ...(worktree && { worktree: { ...worktree, base: tree } }) });
     note(`${id} started${tree ? ` at tree ${tree.slice(0, 12)}` : ''}`);
     return 0;
+  },
+
+  // Run a task's test command the way red and green do (the same guards, environment and report folder),
+  // and record nothing: for the tester and developer to check their work.
+  async try({ pos: [file, id], opts }) {
+    const ctx = load(file, opts);
+    const { task } = forRun(ctx, id);
+    if (!task.test) throw new Usage(`${id} has no test command`);
+    const { run, report } = await runTest(ctx, task, 'try');
+    const s = report?.summary;
+    note(`${id} try: ${run.error ?? `exit code ${run.exitCode}`}${s ? `; report: ${s.tests} test(s): ${s.passed} passed, ${s.failed + s.errors} failed, ${s.skipped} skipped` : ''} (not recorded)`);
+    return run.exitCode === 0 && !run.error ? 0 : 1;
   },
 
   async red({ pos: [file, id], opts }) {

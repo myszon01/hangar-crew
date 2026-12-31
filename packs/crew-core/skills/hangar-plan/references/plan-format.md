@@ -1,6 +1,6 @@
 # Hangar plan format
 
-**Format id:** `hangar-plan/1` · **Document version:** 1.4 (2026-12-30) · **Status:** draft until the first
+**Format id:** `hangar-plan/1` · **Document version:** 1.5 (2026-12-31) · **Status:** draft until the first
 Hangar Crew release
 
 This is the one plan and roadmap format used by Hangar Crew's `/plan` and `/build` commands and by Agent
@@ -375,6 +375,33 @@ Flags that write a report, for common runners (`{report}` as above):
 | pytest | `--junitxml="{report}/junit.xml"` |
 | go test | through `gotestsum --junitfile "{report}/junit.xml"` |
 
+### 4.9 Infrastructure tools
+
+A test or check command can create, change or destroy real infrastructure with the credentials of the machine
+it runs on, and red runs before any review. So before a runner runs any command that calls **Terraform or
+OpenTofu** directly (`terraform`/`tofu`, by any path, after `env` or global options such as `-chdir`), it
+MUST refuse it, without running it, unless:
+
+- the subcommand is `test`, `fmt`, `validate` or `version`;
+- a `test` names its test files with `-filter=` and does not use `-cloud-run`;
+- every selected test file and every module file it reads can be parsed (otherwise refuse); every `run`
+  block has the literal `command = plan`; every provider the module under test uses (in
+  `required_providers`, `provider` blocks and resource and data types, in it and its child modules, and in a
+  module a `run` block tests) has a `mock_provider` in that file;
+- `data "external"` and `data "terraform_remote_state"` have an `override_data` targeting them (or
+  `external` is mocked), and no module sets a backend other than `local` or a `cloud` block;
+- no `errored_test.tfstate` is present under the folder. If one appears after a run, the run proves nothing,
+  and the runner reports that real infrastructure may have been left running and that a person must check.
+
+It SHOULD run such commands with cloud credentials (`AWS_*`, `ARM_*`, `AZURE_*`, `GOOGLE_*`, `CLOUDSDK_*`,
+and similar), `TF_VAR_*`, `TF_TOKEN_*`, `TF_CLI_ARGS*` and `TF_CLI_CONFIG_FILE` removed from the environment,
+credential files pointed at nothing, `AWS_EC2_METADATA_DISABLED=true`, `CHECKPOINT_DISABLE=1` and
+`TF_IN_AUTOMATION=1`. This is a second layer, not a sandbox (a metadata service, other credential files and
+the network remain), which is why the parse check comes first. Terraform started by a script, make target
+or variable is not seen; plans MUST call it directly.
+
+`hangar.mjs try <plan> <task>` runs a task's test command exactly as red and green do and records nothing.
+
 ## 5. Roles and packs
 
 A **role** is an agent of a pack, named `^[a-z0-9]+(?:-[a-z0-9]+)*$`. crew-core's roles have bare names; every
@@ -683,6 +710,10 @@ Rollback: revert the branch; nothing is migrated.
 - Other tools put their own data in fields whose names start with `x-`, on the plan or on a task.
 
 ## Changelog
+
+- **1.5** (2026-12-31): additive. Runners guard Terraform and OpenTofu commands ([§4.9](#49-infrastructure-tools)):
+  plan-only tests against mocked providers, without cloud credentials, and nothing after a leaked
+  `errored_test.tfstate`.
 
 - **1.4** (2026-12-30): `test.report` (JUnit XML, [§4.8](#48-test-reports)) is required for `code` tasks, and
   red and green are proven from the report as well as the exit code: red needs a failing test from

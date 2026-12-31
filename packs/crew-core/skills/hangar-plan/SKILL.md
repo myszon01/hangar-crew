@@ -23,6 +23,8 @@ The essentials:
   Red is a failing test command that ran, after only `testFiles` changed, with a failing test in the report.
   Green is exit 0 with changes only in `files`, the tests untouched, and the report showing the tests that
   failed at red now ran and passed. The report flags for each runner are in `references/plan-format.md` §4.8.
+- **Terraform and OpenTofu run only as mocked, plan-only tests**: the runner refuses any other command that
+  calls them, and runs them without cloud credentials (§4.9).
 - **At most 3 review rounds** per task, then the task is escalated to a person.
 - **Reviewers** end their reply with one ```` ```json hangar-verdict ```` block. **Owners** answer review
   findings with one ```` ```json hangar-response ```` block.
@@ -34,7 +36,7 @@ The essentials:
 
 | for | commands |
 |-----|----------|
-| anyone | `check`, `status [--json]`, `next`, `brief --role`, `diff`, `verdict` |
+| anyone | `check`, `status [--json]`, `next`, `brief --role`, `diff`, `verdict`, `try` (a task's test command, run as red and green would, recorded nowhere) |
 | the runner (`/build`, Agent Hangar) | `start`, `red`, `green [--response]`, `review`, `escalate`, `child`, `checks`, `release` |
 | a person, in a terminal | `approve`, `intervene`, `repair-head`, `abandon` |
 

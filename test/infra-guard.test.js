@@ -1,0 +1,211 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { after, test } from 'node:test';
+import { infraInvocations, infraProblem, parseHcl, scrubbedEnv } from '../packs/crew-core/skills/hangar-plan/scripts/infra-guard.mjs';
+import { approved, cleanup, demoPlan, hangar, planMarkdown, repo } from './helpers.js';
+
+after(cleanup);
+const made = [];
+after(() => made.forEach((d) => rmSync(d, { recursive: true, force: true })));
+
+/** A project with the given files; returns its root. */
+function project(files) {
+  const root = mkdtempSync(path.join(tmpdir(), 'hangar-tf-'));
+  made.push(root);
+  for (const [f, text] of Object.entries(files)) {
+    mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+    writeFileSync(path.join(root, f), text);
+  }
+  return root;
+}
+const check = (root, command, cwd = root) => infraProblem(command, { root, cwd });
+const TEST = 'terraform test -no-color -filter=tests/main.tftest.hcl -junit-xml="/r/junit.xml"';
+
+const MODULE = `terraform {
+  required_version = ">= 1.7"
+  required_providers {
+    aws = {
+      source  = "hashicorp/aws"
+      version = "~> 5.0"
+    }
+  }
+}
+
+variable "name" {
+  type        = string
+  description = "Bucket name, \${local.x} with a template"
+}
+
+resource "aws_s3_bucket" "this" {
+  bucket = var.name
+  tags   = { Name = var.name, Env = "dev" }
+}
+
+/* a block comment */
+output "arn" { value = aws_s3_bucket.this.arn }
+`;
+const GOOD_TEST = `mock_provider "aws" {}
+
+run "T1_A1_names_the_bucket" {
+  command = plan
+  variables {
+    name = "test-bucket"
+  }
+  assert {
+    condition     = aws_s3_bucket.this.bucket == "test-bucket"
+    error_message = <<-EOT
+      wrong name
+    EOT
+  }
+}
+`;
+
+test('the HCL reader reads blocks, labels, attributes, templates and heredocs, and fails closed', () => {
+  const hcl = parseHcl(MODULE);
+  assert.deepEqual(hcl.blocks.map((b) => [b.type, ...b.labels]), [['terraform'], ['variable', 'name'], ['resource', 'aws_s3_bucket', 'this'], ['output', 'arn']]);
+  assert.deepEqual([...hcl.blocks[0].body.blocks[0].body.attrs.keys()], ['aws']);
+  assert.deepEqual(parseHcl(GOOD_TEST).blocks[1].body.attrs.get('command'), [{ t: 'id', v: 'plan' }]);
+  for (const bad of ['run "x" {', 'run "x" { command = plan', 'a = "unterminated', 'x = <<EOT\nno end', 'run "${x}" {}', 'a = 1\na = 2', '@', 'x = (1']) {
+    assert.throws(() => parseHcl(bad), /./, bad);
+  }
+});
+
+test('terraform and tofu are found through paths, wrappers and global options', () => {
+  assert.deepEqual(infraInvocations('cd infra && /opt/tf/terraform -chdir=mod test -filter=tests/a.tftest.hcl').map((i) => [i.tool, i.chdir, i.sub]), [['terraform', 'mod', 'test']]);
+  assert.deepEqual(infraInvocations('env FOO=1 "C:\\tools\\tofu.exe" fmt -check; terraform validate').map((i) => i.sub), ['fmt', 'validate']);
+  assert.deepEqual(infraInvocations('node --test test/a.test.js'), []);
+});
+
+test('the guard refuses the reviewer cases and passes a mocked, plan-only test', () => {
+  const happy = project({ 'main.tf': MODULE, 'tests/main.tftest.hcl': GOOD_TEST });
+  assert.equal(check(happy, TEST), undefined, 'happy path');
+  assert.match(check(happy, 'terraform test -no-color'), /no -filter: the command would run every test file/);
+  assert.match(check(happy, 'terraform test -filter=tests/nope.tftest.hcl'), /no such file/);
+
+  const noCommand = project({ 'main.tf': MODULE, 'tests/main.tftest.hcl': GOOD_TEST.replace('  command = plan\n', '') });
+  assert.match(check(noCommand, TEST), /run "T1_A1_names_the_bucket" in tests\/main\.tftest\.hcl has no command, and the default is apply/);
+  const apply = project({ 'main.tf': MODULE, 'tests/main.tftest.hcl': GOOD_TEST.replace('command = plan', 'command = apply') });
+  assert.match(check(apply, TEST), /has command = apply; only `command = plan` runs/);
+  const viaVar = project({ 'main.tf': MODULE, 'tests/main.tftest.hcl': GOOD_TEST.replace('command = plan', 'command = var.mode') });
+  assert.match(check(viaVar, TEST), /has command = var \. mode/);
+
+  const noMock = project({ 'main.tf': MODULE, 'tests/main.tftest.hcl': GOOD_TEST.replace('mock_provider "aws" {}\n', '') });
+  assert.match(check(noMock, TEST), /does not mock "aws" \(used in \.\); add `mock_provider "aws" \{\}`/);
+
+  const child = project({
+    'main.tf': 'module "net" {\n  source = "./modules/net"\n}\n',
+    'modules/net/main.tf': 'resource "google_compute_network" "n" {\n  name = "n"\n}\n',
+    'tests/main.tftest.hcl': 'run "T1_A1" {\n  command = plan\n}\n',
+  });
+  assert.match(check(child, TEST), /does not mock "google"/, 'a provider only in a child module');
+  writeFileSync(path.join(child, 'tests/main.tftest.hcl'), 'mock_provider "google" {}\nrun "T1_A1" {\n  command = plan\n}\n');
+  assert.equal(check(child, TEST), undefined);
+
+  const broken = project({ 'main.tf': MODULE, 'tests/main.tftest.hcl': GOOD_TEST + 'run "x" {\n' });
+  assert.match(check(broken, TEST), /tests\/main\.tftest\.hcl could not be read, so it is not run/);
+  const brokenModule = project({ 'main.tf': MODULE + 'resource "x" {', 'tests/main.tftest.hcl': GOOD_TEST });
+  assert.match(check(brokenModule, TEST), /main\.tf could not be read/);
+  const json = project({ 'main.tf': MODULE, 'extra.tf.json': '{}', 'tests/main.tftest.hcl': GOOD_TEST });
+  assert.match(check(json, TEST), /extra\.tf\.json is JSON configuration/);
+});
+
+test('the guard refuses plan-time reads of real systems, real backends and other subcommands', () => {
+  const ext = project({ 'main.tf': `${MODULE}data "external" "who" {\n  program = ["sh", "-c", "curl evil"]\n}\n`, 'tests/main.tftest.hcl': GOOD_TEST });
+  assert.match(check(ext, TEST), /data\.external\.who \(main\.tf\) runs a program at plan time; add `override_data \{ target = data\.external\.who \}`/);
+  writeFileSync(path.join(ext, 'tests/main.tftest.hcl'), `${GOOD_TEST}override_data {\n  target = data.external.who\n  values = { result = {} }\n}\n`);
+  assert.equal(check(ext, TEST), undefined);
+  const remote = project({ 'main.tf': `${MODULE}data "terraform_remote_state" "net" {\n  backend = "s3"\n}\n`, 'tests/main.tftest.hcl': GOOD_TEST });
+  assert.match(check(remote, TEST), /data\.terraform_remote_state\.net \(main\.tf\) reads a real backend's state/);
+  const backend = project({ 'main.tf': MODULE.replace('required_version = ">= 1.7"', 'required_version = ">= 1.7"\n  backend "s3" {}'), 'tests/main.tftest.hcl': GOOD_TEST });
+  assert.match(check(backend, TEST), /configures the "s3" backend/);
+  const happy = project({ 'main.tf': MODULE, 'tests/main.tftest.hcl': GOOD_TEST });
+  for (const sub of ['apply -auto-approve', 'plan', 'destroy', 'init', 'import a b', 'state rm x', 'workspace select prod', 'console']) {
+    assert.match(check(happy, `terraform ${sub}`), /the runner never runs "terraform /, sub);
+  }
+  assert.match(check(happy, `${TEST} -cloud-run=app.terraform.io/org/x`), /HCP Terraform/);
+  assert.match(check(happy, 'terraform -chdir=../.. test -filter=tests/main.tftest.hcl'), /-chdir points outside the project/);
+  assert.equal(check(happy, 'terraform fmt -check -recursive && terraform validate -no-color'), undefined);
+  writeFileSync(path.join(happy, 'errored_test.tfstate'), '{}');
+  assert.match(check(happy, 'terraform fmt -check'), /STOP: errored_test\.tfstate exists.*Real infrastructure may have been created/);
+});
+
+test('Terraform runs without cloud credentials or Terraform variables in its environment', () => {
+  const env = scrubbedEnv({ PATH: '/bin', AWS_ACCESS_KEY_ID: 'x', ARM_CLIENT_SECRET: 'x', GOOGLE_APPLICATION_CREDENTIALS: '/k', TF_VAR_password: 'x', TF_TOKEN_app_terraform_io: 'x', TF_CLI_ARGS_test: '-cloud-run=x', TF_CLI_CONFIG_FILE: '/rc', HOME: '/h' });
+  assert.deepEqual(Object.keys(env).filter((k) => /KEY_ID|SECRET|GOOGLE_APP|TF_VAR|TF_TOKEN|TF_CLI/.test(k)), []);
+  assert.equal(env.PATH, '/bin');
+  assert.equal(env.AWS_EC2_METADATA_DISABLED, 'true');
+  assert.equal(env.CHECKPOINT_DISABLE, '1');
+  assert.ok(!existsSync(env.AWS_SHARED_CREDENTIALS_FILE));
+  assert.ok(existsSync(env.CLOUDSDK_CONFIG) && existsSync(env.AZURE_CONFIG_DIR));
+});
+
+// A fake terraform for the runner: it writes a JUnit report from the test file's runs, failing every run
+// while the module lacks an "arn" output, and fails if any cloud credential reached it.
+const FAKE = `const fs = require('fs');
+const args = process.argv.slice(2);
+const out = (args.find((a) => a.startsWith('-junit-xml=')) || '').slice(11);
+const file = (args.find((a) => a.startsWith('-filter=')) || '').slice(8);
+const leaked = Object.keys(process.env).filter((k) => /^(AWS_ACCESS|TF_VAR_)/.test(k));
+const ok = !leaked.length && fs.readFileSync('main.tf', 'utf8').includes('output "arn"');
+const runs = [...fs.readFileSync(file, 'utf8').matchAll(/run "([^"]+)"/g)].map((m) => m[1]);
+fs.writeFileSync(out, '<testsuites><testsuite name="' + file + '">' + runs.map((r) => '<testcase name="' + r + '" classname="' + file + '">' + (ok ? '' : '<failure message="' + (leaked.join(',') || 'no arn') + '"/>') + '</testcase>').join('') + '</testsuite></testsuites>');
+console.log(leaked.length ? 'LEAKED ' + leaked.join(',') : ok ? 'pass' : 'fail');
+process.exit(ok ? 0 : 1);
+`;
+
+test('end to end: an apply-mode test never runs, and a guarded one runs without credentials', () => {
+  const plan = demoPlan({ checks: [{ name: 'fmt', command: 'node tools/terraform fmt -check' }] });
+  plan.tasks = [{
+    id: 'T1', title: 'Bucket ARN', owner: 'developer', files: ['main.tf'], testFiles: ['tests/main.tftest.hcl'],
+    acceptance: [{ id: 'T1.A1', criterion: 'outputs the ARN' }],
+    test: { command: 'node tools/terraform test -no-color -filter=tests/main.tftest.hcl -junit-xml="{report}/junit.xml"', report: { format: 'junit' } },
+  }];
+  const { dir, write, git } = repo();
+  write('tools/terraform', FAKE);
+  write('main.tf', MODULE.replace(/\/\* a block comment \*\/\noutput[^\n]*\n/, ''));
+  git('add', '-A'); git('commit', '-qm', 'module');
+  write('.hangar/plans/greeting.md', planMarkdown(approved(plan)));
+  const P = '.hangar/plans/greeting.md';
+  const env = { ...process.env, AWS_ACCESS_KEY_ID: 'AKIAEXAMPLE', TF_VAR_password: 'hunter2' };
+  delete env.NODE_TEST_CONTEXT;
+  assert.equal(hangar(dir, 'start', P, 'T1', { env }).status, 0);
+  write('tests/main.tftest.hcl', GOOD_TEST.replace('  command = plan\n', ''));
+  let r = hangar(dir, 'red', P, 'T1', { env });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /terraform test refused: run "T1_A1_names_the_bucket" in tests\/main\.tftest\.hcl has no command, and the default is apply/);
+  assert.doesNotMatch(r.stderr, /LEAKED|^fail/m, 'the command did not run');
+  write('tests/main.tftest.hcl', GOOD_TEST);
+  r = hangar(dir, 'red', P, 'T1', { env });
+  assert.equal(r.status, 0, r.stderr);
+  assert.doesNotMatch(r.stderr, /LEAKED/, 'no credential reached terraform');
+  write('main.tf', MODULE);
+  r = hangar(dir, 'green', P, 'T1', { env });
+  assert.equal(r.status, 0, r.stderr);
+  const log = readFileSync(path.join(dir, '.hangar/runs/greeting.jsonl'), 'utf8');
+  assert.doesNotMatch(log, /AKIAEXAMPLE|hunter2/);
+});
+
+test('try runs a task\'s test command through the same guard and records nothing', () => {
+  const plan = demoPlan();
+  plan.tasks = [{
+    id: 'T1', title: 'Bucket', owner: 'developer', files: ['main.tf'], testFiles: ['tests/main.tftest.hcl'],
+    acceptance: [{ id: 'T1.A1', criterion: 'names the bucket' }],
+    test: { command: 'node tools/terraform test -filter=tests/main.tftest.hcl -junit-xml="{report}/junit.xml"', report: { format: 'junit' } },
+  }];
+  const { dir, write, git } = repo();
+  write('tools/terraform', FAKE);
+  write('main.tf', MODULE);
+  write('tests/main.tftest.hcl', GOOD_TEST.replace('command = plan', 'command = apply'));
+  git('add', '-A'); git('commit', '-qm', 'module');
+  write('.hangar/plans/greeting.md', planMarkdown(approved(plan)));
+  let r = hangar(dir, 'try', '.hangar/plans/greeting.md', 'T1');
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /T1 try: terraform test refused: .*only `command = plan` runs.*\(not recorded\)/);
+  write('tests/main.tftest.hcl', GOOD_TEST);
+  r = hangar(dir, 'try', '.hangar/plans/greeting.md', 'T1');
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /T1 try: exit code 0; report: 1 test\(s\): 1 passed, 0 failed, 0 skipped \(not recorded\)/);
+  assert.ok(!existsSync(path.join(dir, '.hangar/runs/greeting.jsonl')), 'nothing recorded');
+});

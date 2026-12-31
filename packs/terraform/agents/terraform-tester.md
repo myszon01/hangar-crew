@@ -18,8 +18,11 @@ Read the `terraform-conventions` skill first, then the project's existing `.tfte
   block after its acceptance id: `run "T1_A1_tags_every_bucket"`.
 - **No real infrastructure.** Put `command = plan` in every `run` block and mock every provider the module
   uses (`mock_provider "aws" {}`, with `mock_resource`/`mock_data` defaults or `override_resource`/
-  `override_data` where the module needs values). Never rely on the default `command = apply` with a real
-  provider, and never call Terratest or another framework that deploys.
+  `override_data` where the module needs values). Never rely on the default `command = apply`, and never
+  call Terratest or another framework that deploys. The runner refuses a test file that breaks this.
+- Add `override_data` for every `data "external"` (it runs a program at plan time) and
+  `data "terraform_remote_state"` (it reads a real backend) in the module, and mock the providers of data
+  sources that read live data or secrets.
 - Assert behaviour the task asks for, with a clear `error_message`: attribute values, counts and keys of
   `for_each` resources, outputs, and `expect_failures` for a variable `validation` or a `precondition` that
   must reject a bad input. Assert on the planned values you can know at plan time.
@@ -27,8 +30,9 @@ Read the `terraform-conventions` skill first, then the project's existing `.tfte
   credential or key.
 - Fail for the right reason: a failed `assert` on the behaviour, or an error on exactly the output, variable
   or resource the task adds. Say which in your reply. A test file that does not parse is not a red.
-- Run the task's test command and check that each new run fails on its assertion, or on the missing piece
-  the task adds. Never run `init`, `apply`, `destroy` or a real `plan`.
+- Run the tests with `hangar.mjs try <plan> <task>` (never a bare `terraform test`) and check that each new
+  run fails on its assertion, or on the missing piece the task adds. Never run `init`, `apply`, `destroy`
+  or a real `plan`.
 
 ## Your reply
 

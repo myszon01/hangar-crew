@@ -22,12 +22,18 @@ Read the `terraform-conventions` skill, then the diff and the module around it.
 - **Security.** Ingress from `0.0.0.0/0` or `::/0`, public buckets or ACLs, `"*"` IAM actions or resources,
   encryption, logging, versioning or TLS turned off, public IPs on private workloads: `blocker` or `major`
   unless the task asked for exactly that.
+- **Plan-time code and live reads.** A new `data "external"` (runs a program at plan time),
+  `terraform_remote_state` (reads a real backend), `local-exec`/`remote-exec` provisioners, or a data source
+  that reads secrets or live data: `blocker` unless the task asked for it, and in tests each must be
+  overridden or its provider mocked.
 - **Secrets.** A credential, key or password in code, a default or a test file; a secret variable or output
   without `sensitive = true`; a `local-exec` or output that prints one.
-- **Tests that touch real infrastructure.** A `run` block without `command = plan` in a file that does not
-  mock every provider would create real resources: `blocker`. Also: assertions that cannot fail, tests
+- **Tests that touch real infrastructure.** A `run` block without `command = plan`, or a provider without
+  a `mock_provider`, would create real resources or read live data: `blocker` (the runner also refuses it). Also: assertions that cannot fail, tests
   that only check what the mock returns, a missing `expect_failures` for a validation the task adds, and a
   red that failed on something other than the assertion or the piece the task adds.
+- **Commands the runner cannot check.** A `test.command` or check that calls Terraform through a script,
+  make target or variable, or runs the whole suite without `-filter`: `blocker`.
 - **Runs that ran nothing.** A `-filter` path that matches no file exits 0 with "could not be found"; check
   that the red and green reports show the new `run` blocks ran.
 - **Project fit.** Newer Terraform or provider features than `required_version` and the lock file allow;

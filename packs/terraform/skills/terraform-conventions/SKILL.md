@@ -24,12 +24,40 @@ a check, a reply or a review:
   (below). If a person wants a real plan, it is theirs to run, with `-lock=false -input=false` and no backend
   changes.
 - `terraform test` runs each `run` block with **`command = apply` by default**, and with a real provider
-  that creates real resources (and destroys them afterwards, if it can). Every test file must either use
-  `command = plan` in every `run` block, or mock every provider it uses (`mock_provider`, Terraform 1.7+),
-  preferably both. A test file that does neither is a blocker.
+  that creates real resources (and destroys them afterwards, if it can). Every test file must use
+  `command = plan` in every `run` block **and** mock every provider the module uses (`mock_provider`,
+  Terraform 1.7+). The runner refuses a test file that does not.
+- **Plan-time code and live reads.** A plan still runs `data "external"` programs, reads
+  `terraform_remote_state` from a real backend, and reads every provider data source (secrets managers,
+  AMI lookups, DNS) from the cloud. In tests, mock the provider and add `override_data` for `external` and
+  `terraform_remote_state`.
 - Terratest (Go, `go test ./test/...`) and Kitchen-Terraform deploy real infrastructure by design. Do not use
   them for red and green; if the project's only tests are those, say so: whether to run them is a person's
   decision.
+
+## What the runner enforces
+
+`hangar.mjs` checks every test and check command that runs `terraform` or `tofu` **before it starts**
+(red runs before any review, so prompts alone are not enough), and refuses it unless:
+
+- the subcommand is `test`, `fmt`, `validate` or `version`;
+- a `test` names its files with `-filter=` (never the whole suite) and does not use `-cloud-run`;
+- every selected test file parses, and every `run` block in it has `command = plan`, written literally;
+- every provider the module uses (in `required_providers`, `provider` blocks, resource and data types, in
+  the module and its child modules, including a module a `run` tests) has a `mock_provider` in that file;
+- `data "external"` and `data "terraform_remote_state"` have an `override_data` (or `external` is mocked),
+  and the module sets no backend but `local` and no `cloud { }`;
+- no `errored_test.tfstate` is present (see below).
+
+It also runs Terraform with cloud credentials, `TF_VAR_*`, `TF_TOKEN_*`, `TF_CLI_ARGS*` and the CLI config
+removed from the environment, credential files pointed at nothing, `AWS_EC2_METADATA_DISABLED=true` and
+`CHECKPOINT_DISABLE=1`. That is a second layer, not a sandbox: a cloud metadata service, other credential
+files and the network can still be reached, which is why the plan-only check comes first.
+
+The runner sees only Terraform called **directly** in the command (any path, `-chdir`, `env` in front). A
+script, make target or variable (`$TF test`) that calls it is not checked: never use one in `test.command`
+or `checks`. To run a task's tests yourself, use `hangar.mjs try <plan> <task>`, which runs them the same
+way and records nothing, never a bare `terraform test`.
 
 ## Secrets
 
@@ -82,19 +110,23 @@ What red and green look like:
 - A test file that does not parse writes no report at all and fails: not a red, unless the task creates a
   brand-new module (the runner then records a compile-only red).
 
-`terraform test` keeps its state in memory: it writes no `*.tfstate` and nothing else to the project, so a
-task needs no `outputs`.
+`terraform test` keeps its state in memory and normally writes nothing to the project, so a task needs no
+`outputs`. When a test that applied could not destroy what it created, it writes **`errored_test.tfstate`**
+next to the module: real infrastructure may be left running. The runner then stops and runs no Terraform
+command until a person has checked the account, cleaned up and deleted the file. Without
+`CHECKPOINT_DISABLE` Terraform also writes `~/.terraform.d/checkpoint_signature` (the runner sets it).
 
 ## Checks (for `checks`)
 
 Put the project's whole-repo checks in the plan's `checks`, not in a task's test command:
 `terraform fmt -check -recursive` (offline), `terraform validate -no-color` (needs `.terraform/` from a
-person's `init`), the whole `terraform test -no-color`, and `tflint`/`checkov` only if the project already
-runs them. Never `plan` or `apply` in checks.
+person's `init`), `terraform test` with a `-filter=` for each mocked, plan-only test file (never the whole
+suite: it may hold apply-mode integration tests), and `tflint`/`checkov` only if the project already runs
+them. Never `plan` or `apply` in checks.
 
 ## Run output
 
-`terraform test` writes nothing. `.terraform/` (providers and modules from `init`) is almost always in
+A plan-only `terraform test` writes nothing to the project. `.terraform/` (providers and modules from `init`) is almost always in
 `.gitignore`; if not, have a person ignore it. **Never** list `.terraform/`, `.terraform.lock.hcl` or any
 `*.tfstate*` in `files` or `outputs`, and never delete, move or edit them: the lock file pins providers, and
 a state file is a record of real infrastructure.

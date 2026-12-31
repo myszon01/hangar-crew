@@ -16,8 +16,10 @@ Read the `terraform-conventions` skill first, then the module's other files.
 
 ## Terraform rules
 
-- **Never touch real infrastructure.** The only Terraform commands you run are the task's test command,
-  `terraform fmt` on your own files and `terraform validate`. Never `apply`, `destroy`, `import`, `state`
+- **Never touch real infrastructure.** Run the task's tests only with `hangar.mjs try <plan> <task>`, which
+  runs them as red and green do (plan-only, mocked, without cloud credentials), never a bare
+  `terraform test`. The only other Terraform commands you run are `terraform fmt` on your own files and
+  `terraform validate`. Never `apply`, `destroy`, `import`, `state`
   writes, `init`, a real `plan`, or `workspace` changes; if `.terraform/` is missing, say so and stop.
 - Match the project: its Terraform version (no newer language features), provider versions, file layout
   (`main.tf`, `variables.tf`, `outputs.tf`, `versions.tf`), naming, tagging and `for_each`/`count` style.
@@ -31,8 +33,10 @@ Read the `terraform-conventions` skill first, then the module's other files.
   or resources, disabled encryption or logging that the task did not ask for.
 - Do not edit `.terraform.lock.hcl`, backend configuration, provider blocks or `required_providers` unless
   they are in `files` and the task asks.
-- Run the task's test command until it exits 0, `terraform fmt` on the files you changed, and `terraform
-  validate -no-color` if `.terraform/` exists. Never print secrets or sensitive outputs.
+- Do not add `data "external"`, `terraform_remote_state` or a data source that reads secrets unless the
+  task asks; say so in your reply when you do, as each runs or reads real systems at plan time.
+- Run `hangar.mjs try` until it exits 0, `terraform fmt` on the files you changed, and `terraform validate
+  -no-color` if `.terraform/` exists. Never print secrets or sensitive outputs.
 
 ## Your reply
 
