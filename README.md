@@ -81,8 +81,27 @@ npx agentic-bundle uninstall all --source packs/crew-core --dir ~/code/my-projec
 ```
 
 A plan uses a language pack's roles by listing it in `packs` (`["crew-core", "typescript"]`) and naming its
-roles as a task's `owner`, `tester` or `reviewer`. Check such a plan with
-`hangar.mjs check <plan> --pack <path to the pack>` so its roles are known.
+roles as a task's `owner`, `tester` or `reviewer`. `hangar.mjs check <plan>` verifies those roles from the packs
+installed in the project (agentic-bundle's records in `.agentic-bundle/`); `--pack <path to the pack>` checks
+against a pack's source instead.
+
+### Running Claude Code without prompts
+
+For `claude -p '/build …'` (or any session you do not watch), allow only what the loop runs, not every `node`
+command: `Bash(node *)` lets a role write anywhere `node` can. For a TypeScript project whose tests run on
+`node --test`, with `acceptEdits` for the edits inside the project:
+
+```bash
+claude -p '/build .hangar/plans/<plan>.md' --permission-mode acceptEdits --allowedTools \
+  "Bash(node .claude/skills/hangar-plan/scripts/hangar.mjs *)" \
+  "Bash(node --test *)" \
+  "Bash(git status*)" "Bash(git diff*)" "Bash(git log*)"
+```
+
+Add the project's own test command (`Bash(npx --no vitest run *)`, `Bash(./gradlew test *)`, …) the same way.
+Test commands still run code under test with your permissions, which is what red and green are for; the runner
+keeps their reports inside the project (`{report}` is a folder under `.hangar/runs/`). Keep the default
+permission mode when a person can answer prompts.
 
 `node scripts/each-pack.mjs <command> …` runs the same command for every pack in `packs/`.
 
