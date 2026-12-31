@@ -38,6 +38,12 @@ One test class or one method, non-interactive, exit code 0 only when the tests p
   `./mvnw -B -o verify -Dit.test=OrderIT -Dtest=NoUnitTests -Dsurefire.failIfNoSpecifiedTests=false -Dfailsafe.failIfNoSpecifiedTests=true`
   only when the project already runs Failsafe, and say in the plan that it needs what the ITs need (a
   database, a container). Prefer unit tests for red and green.
+- **JUnit report** (every code task has `"report": { "format": "junit" }`, so the runner sees which tests
+  ran). Neither Maven nor Gradle can be told from the command line where to write it (Surefire ignores
+  `-Dsurefire.reportsDirectory`), so leave `{report}` out and name the build's own report folder:
+  `"report": { "format": "junit", "path": "target/surefire-reports" }` (Failsafe: `target/failsafe-reports`;
+  Gradle: `build/test-results/test`), or the module's folder in a multi-module build, such as
+  `core/target/surefire-reports`. It must be gitignored and hold only reports; the runner deletes the old `*.xml` in it before each run.
 - Use the wrapper; fall back to `mvn`/`gradle` only when the project has no wrapper.
 - **Offline**: `-o` (Maven) or `--offline` (Gradle), so a run never downloads dependencies or plugins; if the
   local cache is cold, a person primes it once (`./mvnw dependency:go-offline`, `./gradlew build`). Never

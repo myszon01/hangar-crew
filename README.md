@@ -21,8 +21,10 @@ own in any of those agents; Agent Hangar lets you pick packs per project or per 
 /plan <request>  →  .hangar/plans/<id>.md  →  a person approves it  →  /build
                                                                         │
              for each ready task, in dependency order:                  ▼
-   red     tester writes failing tests     the test command fails, and only testFiles changed
-   green   developer makes them pass       exit code 0, only files changed, tests untouched
+   red     tester writes failing tests     the test command fails, only testFiles changed, and
+                                           its JUnit report shows a failing test
+   green   developer makes them pass       exit code 0, only files changed, tests untouched, and
+                                           the report shows the tests that failed now ran and pass
    review  independent, read-only reviewer approve → done; changes → rework;
                                            after 3 rounds → escalated to a person
 ```
@@ -111,6 +113,11 @@ These gaps belong in agentic-bundle, not in workarounds here; they are tracked t
 
 ## Known limits (later)
 
+- **Test reports come from the run itself.** Red and green read the JUnit report the test command writes, so
+  they catch a filter that runs nothing or a command that fails for the wrong reason. They cannot stop code
+  under test from writing a fake report into the report folder; the reviewer sees the counts next to the run
+  log, which would not match. node:test before Node 24 names no file in its report, so there tests are
+  matched by name between red and green only.
 - **`hangar.mjs` is not a security boundary.** The terminal check on `approve` and `intervene`, the hash
   chain and the head file make accidents and casual edits visible; an agent that runs shell commands as you
   can still get around them.

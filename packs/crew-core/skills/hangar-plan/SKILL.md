@@ -18,8 +18,11 @@ The essentials:
   approve plans or decide on escalated tasks.
 - **The run log** (`.hangar/runs/<plan-id>.jsonl`) is written only by `hangar.mjs`. Every task's state comes
   from it.
-- **Proof comes from the runner's own runs**, never from a role's report. Red is a failing test command that
-  ran, after only `testFiles` changed. Green is exit 0 with changes only in `files` and the tests untouched.
+- **Proof comes from the runner's own runs**, never from a role's report. Every code task's `test` has a
+  `report` (`{ "format": "junit" }` and `"{report}"` in the command), and the runner reads that JUnit report.
+  Red is a failing test command that ran, after only `testFiles` changed, with a failing test in the report.
+  Green is exit 0 with changes only in `files`, the tests untouched, and the report showing the tests that
+  failed at red now ran and passed. The report flags for each runner are in `references/plan-format.md` §4.8.
 - **At most 3 review rounds** per task, then the task is escalated to a person.
 - **Reviewers** end their reply with one ```` ```json hangar-verdict ```` block. **Owners** answer review
   findings with one ```` ```json hangar-response ```` block.

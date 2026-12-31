@@ -11,6 +11,9 @@ export function git(args, opts = {}) {
   return r.stdout;
 }
 
+/** Whether git ignores a path (which need not exist). */
+export const isIgnored = (root, rel) => spawnSync('git', ['check-ignore', '-q', '--no-index', '--', rel], { cwd: root }).status === 0;
+
 // Real paths on both sides, so short (8.3) Windows names and symlinked temp folders compare equal.
 const real = (p) => realpathSync.native(path.resolve(p));
 export const projectRoot = (cwd = '.') => real(git(['rev-parse', '--show-toplevel'], { cwd }).trim());

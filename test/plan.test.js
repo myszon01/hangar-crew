@@ -18,6 +18,7 @@ const errorsOf = (mutate, plan = approved(demoPlan())) => {
 };
 const has = (errors, re) => assert.ok(errors.some((e) => re.test(e)), `expected an error matching ${re}, got:\n${errors.join('\n')}`);
 
+
 test('the skill ships the same spec as docs/plan-format.md', () => {
   assert.equal(read('../packs/crew-core/skills/hangar-plan/references/plan-format.md'), SPEC,
     'copy docs/plan-format.md to packs/crew-core/skills/hangar-plan/references/plan-format.md');

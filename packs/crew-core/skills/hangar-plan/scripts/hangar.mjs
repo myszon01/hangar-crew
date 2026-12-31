@@ -3,11 +3,13 @@
 // Run `node hangar.mjs help` for the commands. Exit codes: 0 done or proven, 1 not proven or rejected,
 // 2 usage or plan error (nothing recorded), 3 the task was escalated to a person.
 
-import { readFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
 import { couldNotRun, runCommand } from './exec.mjs';
+import { caseId, readReports } from './report.mjs';
 import {
   DEFAULT_OUTPUTS, checkPlanFile, extractBlock, isStr, limits, matchesNoCase, outputFolder, planDigest, readPack, taskDigest,
   writePlanFile,
@@ -17,7 +19,7 @@ import {
   readyTasks, reduce, repairHead, runDir, runLogPath, runStatus,
 } from './runlog.mjs';
 import {
-  changedFiles, diff, inside, matches, outside, listFiles, outsideLinks, pinTree, projectRoot, relToRoot, snapshot, treeFiles, unpinPlan,
+  changedFiles, diff, git, inside, isIgnored, matches, outside, listFiles, outsideLinks, pinTree, projectRoot, relToRoot, snapshot, treeFiles, unpinPlan,
 } from './worktree.mjs';
 
 const HELP = `hangar.mjs — check and run Hangar plans (hangar-plan/1)
@@ -135,8 +137,133 @@ async function runAndWatch(ctx, command, { cwd = '.', timeoutSeconds = 600, log 
   } };
 }
 
-const runTest = (ctx, task, phase) => runAndWatch(ctx, task.test.command,
-  { cwd: task.test.cwd, timeoutSeconds: task.test.timeoutSeconds ?? 600, log: logFile(ctx, task, phase) });
+/** Files a runner leaves next to its XML in its own report folder (Surefire's .txt, Gradle's binary/). */
+const RUNNER_LEFTOVERS = (name, isDir) => (isDir ? name === 'binary' : /\.(xml|txt)$/.test(name));
+
+/**
+ * Why a folder may not hold reports, or undefined. It must be a folder inside the project, reached without a
+ * symbolic link, and not the root, .git, .hangar or a dot-folder (where a person keeps .env, .venv, config).
+ */
+function unsafeReportDir(root, rel, { ownedByRunner = false } = {}) {
+  const parts = rel.split('/');
+  if (!ownedByRunner && (rel === '' || rel === '.' || parts.some((p) => p === '' || p === '.' || p === '..' || p.startsWith('.')))) {
+    return `"${rel}" must name a folder inside the project, not the project itself, .git, .hangar or any dot-folder`;
+  }
+  let at = root;
+  for (const [i, p] of parts.entries()) {
+    at = path.join(at, p);
+    const shown = parts.slice(0, i + 1).join('/');
+    let st;
+    try { st = lstatSync(at); } catch { break; } // the rest does not exist yet: it will be created
+    if (st.isSymbolicLink()) return `"${rel}" goes through a symbolic link (${shown}): the runner never deletes through links`;
+    if (!st.isDirectory()) return `"${rel}" is not a folder (${shown} is a file)`;
+  }
+  const real = existsSync(at) ? realpathSync.native(at) : null;
+  if (real && (real === root || !real.startsWith(root + path.sep))) return `"${rel}" resolves outside the project or to its root`;
+  return undefined;
+}
+
+/**
+ * The folder a task's run writes its JUnit report to. With `{report}` it is a new folder under
+ * .hangar/runs/<plan>/reports/ with a random name, which only the runner uses. With `test.report.path` it is the
+ * runner's own report folder in the project (target/surefire-reports, build/test-results/test): it must be
+ * ignored by git, hold no tracked file and nothing but report files (*.xml, *.txt, Gradle's binary/), and the
+ * runner deletes only the *.xml files directly in it, never the folder or anything else.
+ * Returns `{ dir }`, or `{ error }` when the folder cannot be used.
+ */
+function prepareReport(ctx, task, phase) {
+  const r = task.test?.report;
+  if (!r) return {};
+  if (r.path) {
+    const unsafe = unsafeReportDir(ctx.root, r.path);
+    if (unsafe) return { error: `test.report.path ${unsafe}` };
+    if (git(['ls-files', '--', r.path], { cwd: ctx.root }).trim()) return { error: `test.report.path ${r.path} holds tracked files; name the folder your test runner writes its reports to, which git ignores` };
+    if (!isIgnored(ctx.root, `${r.path}/hangar-probe.xml`)) return { error: `test.report.path ${r.path} is not ignored by git: the report would count as a change. Add it to .gitignore, or use {report} in the command` };
+    const dir = path.join(ctx.root, r.path);
+    if (existsSync(dir)) {
+      const entries = readdirSync(dir, { withFileTypes: true });
+      const other = entries.filter((e) => !RUNNER_LEFTOVERS(e.name, e.isDirectory()) || e.isSymbolicLink());
+      if (other.length) {
+        return { error: `test.report.path ${r.path} holds ${other.slice(0, 3).map((e) => e.name).join(', ')}${other.length > 3 ? ', …' : ''}, which are not test reports; the runner only ever deletes *.xml in that folder, so name your test runner's own report folder (such as target/surefire-reports or build/test-results/test)` };
+      }
+      for (const e of entries) if (e.isFile() && e.name.endsWith('.xml')) unlinkSync(path.join(dir, e.name));
+    } else {
+      mkdirSync(dir, { recursive: true });
+    }
+    return { dir };
+  }
+  const reports = path.join(runDir(ctx.root), ctx.plan.id, 'reports');
+  const unsafe = unsafeReportDir(ctx.root, relToRootLoose(ctx.root, reports), { ownedByRunner: true });
+  if (unsafe) return { error: `the report folder ${unsafe}` };
+  // A random name per run: code under test cannot know it in advance.
+  const dir = path.join(reports, `${task.id}-${phase}-${ctx.events.length + 1}-${randomBytes(8).toString('hex')}`);
+  mkdirSync(dir, { recursive: true });
+  return { dir };
+}
+
+const relToRootLoose = (root, abs) => path.relative(root, abs).split(path.sep).join('/');
+
+async function runTest(ctx, task, phase) {
+  const report = prepareReport(ctx, task, phase);
+  const command = report.dir ? task.test.command.replaceAll('{report}', report.dir) : task.test.command;
+  const out = report.error
+    ? { tree: ctx.snap(), run: { command: task.test.command, cwd: task.test.cwd ?? '.', exitCode: null, timedOut: false, durationMs: 0, error: report.error, wrote: [], log: null } }
+    : await runAndWatch(ctx, command, { cwd: task.test.cwd, timeoutSeconds: task.test.timeoutSeconds ?? 600, log: logFile(ctx, task, phase) });
+  out.run.command = task.test.command; // as the plan says it, so a person can compare
+  if (out.run.after === undefined) out.run.after = out.tree;
+  if (!task.test.report || report.error) return { ...out, report: null };
+  const testFiles = treeFiles(ctx.root, out.run.after).filter((f) => matches(f, task.testFiles ?? []));
+  const read = readReports(report.dir, { root: ctx.root, cwd: path.join(ctx.root, task.test.cwd ?? '.'), testFiles });
+  read.unreadable.forEach((u) => note(`warning: report ${u}`));
+  if (read.cases.length && !read.located) note('warning: the report names no file or class (node:test before Node 24 does this), so its tests cannot be traced to testFiles and are matched to red\'s by name only');
+  out.run.report = read.limit ? { files: read.files.length, refused: read.limit }
+    : read.files.length ? { files: read.files.length, sha256: read.sha256, located: read.located, ...read.summary }
+      : { files: 0 };
+  return { ...out, report: read };
+}
+
+/**
+ * Why a green run's report does not show the tests passing, or undefined: the run must have executed at least
+ * one test from testFiles (a real test, not a whole file), none may have failed, and every test that failed at
+ * red must have run and passed. An exit code 0 with nothing run is the "vacuous green" this catches.
+ */
+function greenReportProblem(ctx, task, report) {
+  if (report?.limit) return `${report.limit}, so it shows nothing`;
+  if (!report?.files.length) return `the run wrote no JUnit report, so nothing shows the tests ran. ${REPORT_HELP}`;
+  const s = report.summary;
+  if (s.failed + s.errors) return `the report shows ${s.failed + s.errors} failing test(s) although the command passed`;
+  const ran = report.located ? s.testFilesPassed : s.passed;
+  if (!ran) return `the report shows no test${report.located ? ' from testFiles' : ''} that ran and passed (${s.tests} test(s), ${s.skipped} skipped): the command ran nothing`;
+  if (task.kind && task.kind !== 'code') return undefined;
+  const red = ctx.events.filter((e) => e.task === task.id && e.type === 'red' && e.proven).at(-1);
+  const passed = new Set(report.cases.filter((c) => c.status === 'passed' && !c.fileLevel).map(caseId));
+  const fileLevel = new Set(report.cases.filter((c) => c.fileLevel).map(caseId));
+  const expected = (red?.failedTests ?? []).filter((id) => !fileLevel.has(id) && !isFileLevelId(ctx, task, id));
+  const missing = expected.filter((id) => !passed.has(id));
+  // With no file or class in the report, only red's own failing tests show this run tested the task.
+  if (!report.located && expected.length && missing.length === expected.length) {
+    return `the report names no file or class, so tests are matched by name only, and none of the tests that failed at red passed: ${expected.slice(0, 5).join('; ')}`;
+  }
+  if (missing.length) return `test(s) that failed at red did not run and pass: ${missing.slice(0, 5).join('; ')}${missing.length > 5 ? ` and ${missing.length - 5} more` : ''}`;
+  return undefined;
+}
+
+/** A red failure that named a whole test file (node:test, when the file could not load), not one test. */
+const isFileLevelId = (ctx, task, id) => {
+  const last = id.split(' › ').at(-1);
+  return matches(last.split(path.sep).join('/'), task.testFiles ?? []) || matches(relToRoot(ctx.root, path.resolve(ctx.root, task.test.cwd ?? '.', last)), task.testFiles ?? []);
+};
+
+const REPORT_HELP = 'Configure the test command to write a JUnit XML report into {report} (or test.report.path); the hangar-plan skill shows the flags for each runner.';
+
+/** Ids of the test cases a report says failed. */
+const failedIds = (report) => report.cases.filter((c) => c.status === 'failed' || c.status === 'error').map(caseId);
+
+/** Literal files of a task that did not exist before it started: a brand-new module or class. */
+const newFiles = (ctx, task, base) => {
+  const before = new Set(base ? treeFiles(ctx.root, base) : []);
+  return task.files.filter((f) => !/[*?[]/.test(f) && !before.has(f));
+};
 
 /** The output globs of a plan: the defaults plus the plan's own `outputs`. */
 const outputGlobs = (plan) => [...DEFAULT_OUTPUTS, ...(plan.outputs ?? [])];
@@ -304,7 +431,8 @@ const commands = {
     if (kind !== 'code') throw new Usage(`${id} is a ${kind} task; it has no red step`);
     if (!['started', 'rework'].includes(s.status)) throw new Usage(`${id} is ${s.status}; red runs after start, or in rework`);
     const ref = (s.status === 'rework' && (s.greenTree ?? s.redTree)) || s.base;
-    const { tree, run } = await runTest(ctx, task, 'red');
+    const out = await runTest(ctx, task, 'red');
+    const { tree, run } = out;
     const changed = changedByRoles(ctx, task, ref, tree);
     const outOfScope = outside(changed, task.testFiles);
     const testFilesChanged = inside(changed, task.testFiles).length > 0;
@@ -316,15 +444,33 @@ const commands = {
     // once: there red is the tests changing, and nothing else, whatever the exit code.
     const clean = testFilesChanged && outOfScope.length === 0 && runWroteTests.length === 0;
     const reworkTests = s.status === 'rework' && Number.isInteger(exit) && !notRun && clean;
-    const proven = (failed && clean) || reworkTests;
+    // The report says what failed. Red is a failing test from testFiles, or, for a brand-new module or class,
+    // a run that could not get as far as the tests (a compile or import error), recorded as such.
+    const { report } = out;
+    let redKind; let reportWhy;
+    if (task.test.report && failed && clean && !run.error && report?.limit) {
+      reportWhy = `${report.limit}, so it shows nothing`;
+    } else if (task.test.report && failed && clean && !run.error) {
+      const failing = report?.located ? report.summary.testFilesFailed : (report?.summary.failed ?? 0) + (report?.summary.errors ?? 0);
+      const fresh = newFiles(ctx, task, s.base);
+      if (failing > 0) redKind = 'assertion';
+      else if (!report?.cases.filter((c) => !c.fileLevel).length && fresh.length) redKind = 'compile';
+      else reportWhy = !report?.files.length
+        ? `the run wrote no JUnit report, and the task creates no new file, so nothing shows a test failed. ${REPORT_HELP}`
+        : 'the report shows no failing test from testFiles: the command failed for another reason';
+    }
+    const proven = (failed && clean && !reportWhy && !run.error) || reworkTests;
     const why = proven ? undefined
-      : runWroteTests.length ? `the test run itself wrote ${runWroteTests.join(', ')}, which is not output`
+      : run.error && !notRun ? run.error
+      : reportWhy ?? (runWroteTests.length ? `the test run itself wrote ${runWroteTests.join(', ')}, which is not output`
       : outOfScope.length ? `files outside testFiles changed: ${outOfScope.join(', ')}`
         : !testFilesChanged ? 'no file in testFiles changed: there are no new tests'
-          : run.timedOut ? 'the command timed out' : notRun ? `${run.notFound ? run.error : `exit code ${exit}`}: the command could not run` : 'the command passed';
+          : run.timedOut ? 'the command timed out' : notRun ? `${run.notFound ? run.error : `exit code ${exit}`}: the command could not run` : 'the command passed');
     const attempt = s.attempts.red + 1;
     record(ctx, task, { type: 'red', by: 'runner', attempt, tree, ...run, changed, outOfScope, testFilesChanged, proven,
+      ...(proven && redKind && { redKind }), ...(proven && report && { failedTests: failedIds(report).slice(0, 200) }),
       ...(reworkTests && { rework: true }), ...(why && { summary: why }) });
+    if (proven && redKind === 'compile') note(`red: no test ran (the run failed before the tests, on ${newFiles(ctx, task, s.base).join(', ')} not existing yet); recorded as a compile-only red`);
     const how = reworkTests && !failed ? 'accepted for rework: only the tests changed, and they pass already' : 'proven';
     note(`red ${proven ? how : `NOT proven: ${why}`} (exit code ${exit ?? 'none'}; log ${run.log})`);
     if (proven) return 0;
@@ -348,7 +494,8 @@ const commands = {
       }
       response = block.value;
     }
-    const { tree, run } = await runTest(ctx, task, 'green');
+    const out = await runTest(ctx, task, 'green');
+    const { tree, run, report } = out;
     const changed = changedByRoles(ctx, task, s.base, tree);
     const allowed = kind === 'code' ? [...task.files, ...task.testFiles] : task.files;
     const outOfScope = outside(changed, allowed);
@@ -356,11 +503,13 @@ const commands = {
     const testsChanged = kind === 'code'
       ? [...new Set([...inside(changedByRoles(ctx, task, s.redTree, tree), task.testFiles), ...runChanged(ctx, task, run)])]
       : [];
-    const proven = run.exitCode === 0 && outOfScope.length === 0 && testsChanged.length === 0;
+    const reportWhy = task.test?.report && run.exitCode === 0 && !run.error ? greenReportProblem(ctx, task, report) : undefined;
+    const proven = run.exitCode === 0 && !run.error && !reportWhy && outOfScope.length === 0 && testsChanged.length === 0;
     const why = proven ? undefined
       : testsChanged.length ? `the tests changed after red: ${testsChanged.join(', ')}`
         : outOfScope.length ? `files outside the write set changed: ${outOfScope.join(', ')}`
-          : run.timedOut ? 'the command timed out' : `exit code ${run.exitCode ?? 'none'}`;
+          : run.error && run.exitCode === null && !run.timedOut ? run.error
+            : reportWhy ?? (run.timedOut ? 'the command timed out' : `exit code ${run.exitCode ?? 'none'}`);
     const attempt = s.attempts.green + 1;
     record(ctx, task, { type: 'green', by: 'runner', attempt, tree, ...run, changed, outOfScope, testsChanged, proven,
       ...(response && { response }), ...(why && { summary: why }) });
@@ -642,11 +791,14 @@ function brief(ctx, task, s, role) {
   }
   if (role === 'reviewer') {
     parts.push(`\nWrite set: ${task.files.join(', ')}${kind === 'code' ? `; tests: ${task.testFiles.join(', ')}` : ''}`);
-    if (red) parts.push(`\n## Red run (exit code ${red.exitCode}) — did the tests fail for the right reason?\n\`\`\`\n${tail(ctx.root, red.log)}\n\`\`\``);
-    if (green) parts.push(`\n## Green run (exit code ${green.exitCode}, by the runner)\n\`\`\`\n${tail(ctx.root, green.log, 15)}\n\`\`\``);
+    if (red) parts.push(`\n## Red run (exit code ${red.exitCode}${reportText(red)}) — did the tests fail for the right reason?\n\`\`\`\n${tail(ctx.root, red.log)}\n\`\`\``);
+    if (green) parts.push(`\n## Green run (exit code ${green.exitCode}, by the runner${reportText(green)})\n\`\`\`\n${tail(ctx.root, green.log, 15)}\n\`\`\``);
     if (green?.response) parts.push(`\n## Developer's response to round ${s.rounds}\n${green.response.responses.map((r) => `- ${r.finding}: ${r.action} — ${r.note}${r.evidence ? ` (${r.evidence})` : ''}`).join('\n')}`);
     const output = runOutput(ctx, task);
     if (s.base && s.greenTree) parts.push(`\n## Diff since the task started\n\`\`\`diff\n${diff(ctx.root, s.base, s.greenTree, { exclude: output })}\`\`\``);
+    if (task.test?.report && s.base && s.greenTree) {
+      parts.push(`\n## The report is written by the run itself\nRed and green are proven from the JUnit report the test command writes, so code under test could write a fake one. Check that no source file in the diff writes report files${task.test.report.path ? ` or into ${task.test.report.path}` : ''}, calls process.exit (or System.exit, os._exit), or otherwise ends the run early or changes how tests are reported.`);
+    }
     if (s.base && s.greenTree && output.length) {
       parts.push(`\n## Files the test runs wrote\nLeft out of the scope checks because only the runs wrote them. Check that they are output and nothing else:\n\`\`\`diff\n${diff(ctx.root, s.base, green?.after ?? s.greenTree, { only: output })}\`\`\``);
     }
@@ -659,6 +811,17 @@ function brief(ctx, task, s, role) {
   }
   for (const iv of s.interventions.filter((i) => i.note)) parts.push(`\n## Guidance from ${iv.by}\n${iv.note}`);
   return parts.filter(Boolean).join('\n');
+}
+
+/** What a run's report says, for a brief: how many tests ran and how they ended. */
+function reportText(e) {
+  const r = e.report;
+  if (!r) return '';
+  if (r.refused) return `; report refused: ${r.refused}`;
+  if (!r.files) return '; no JUnit report';
+  const fileLevel = r.failed + r.errors - (r.tests - r.passed - r.skipped);
+  const whole = fileLevel > 0 ? `, ${fileLevel} whole test file${fileLevel > 1 ? 's' : ''} failed to load` : '';
+  return `; report: ${r.tests} test(s) ran${r.tests ? `: ${r.passed} passed, ${r.failed + r.errors - Math.max(fileLevel, 0)} failed, ${r.skipped} skipped` : ''}${whole}${e.redKind === 'compile' ? '; compile-only red' : ''}${r.located === false && r.tests ? '; tests matched by name only (the report names no file or class)' : ''}`;
 }
 
 function findingsText(s, title) {
