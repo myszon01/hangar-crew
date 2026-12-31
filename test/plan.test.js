@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -7,7 +7,7 @@ import {
   CREW_CORE, checkPlan, checkPlanFile, duplicateKey, extractBlock, planDigest,
 } from '../packs/crew-core/skills/hangar-plan/scripts/plan.mjs';
 import { checkVerdict } from '../packs/crew-core/skills/hangar-plan/scripts/runlog.mjs';
-import { approved, cleanup, demoPlan, planMarkdown, repo } from './helpers.js';
+import { approved, cleanup, demoPlan, hangar, planMarkdown, repo } from './helpers.js';
 
 after(cleanup);
 const read = (f) => readFileSync(new URL(f, import.meta.url), 'utf8');
@@ -171,4 +171,39 @@ test('the checker warns about a write-set path that .gitignore hides', () => {
   assert.deepEqual(errors, []);
   assert.match(warnings.join('\n'), /T1\.testFiles: "ignored\/\*\*\/\*\.test\.mjs" is ignored by git/);
   assert.equal(warnings.filter((w) => /ignored by git/.test(w)).length, 1, 'src/greet.mjs is not ignored');
+});
+
+test('check verifies installed pack roles from agentic-bundle\'s records; --pack overrides them', async () => {
+  const { installedPacks } = await import('../packs/crew-core/skills/hangar-plan/scripts/plan.mjs');
+  const { dir, write } = repo();
+  const shipped = readFileSync(new URL('../packs/typescript/skills/typescript-conventions/hangar-pack.json', import.meta.url), 'utf8');
+  write('.claude/skills/typescript-conventions/hangar-pack.json', shipped);
+  write('.agentic-bundle/typescript.claude.json', JSON.stringify({ bundle: 'typescript', target: 'claude', files: ['.claude/skills/typescript-conventions/SKILL.md', '.claude/skills/typescript-conventions/hangar-pack.json'] }));
+  // Records that point outside the project or at unlisted files are ignored.
+  write('.agentic-bundle/evil.claude.json', JSON.stringify({ files: ['../x/hangar-pack.json', '/etc/hangar-pack.json'] }));
+  write('stray/hangar-pack.json', JSON.stringify({ name: 'stray', roles: [] }));
+  assert.deepEqual(installedPacks(dir).map((p) => p.name), ['typescript']);
+
+  const plan = demoPlan({ packs: ['crew-core', 'typescript'] });
+  plan.tasks = [{ ...plan.tasks[0], owner: 'typescript-developer', tester: 'typescript-tester', reviewer: 'typescript-reviewer' }];
+  write('.hangar/plans/greeting.md', planMarkdown(plan));
+  let r = hangar(dir, 'check', '.hangar/plans/greeting.md');
+  assert.equal(r.status, 0, r.stderr);
+  assert.doesNotMatch(r.stderr, /not checked/, 'the installed roles were verified');
+  plan.tasks[0].reviewer = 'typescript-tester';
+  write('.hangar/plans/greeting.md', planMarkdown(plan));
+  r = hangar(dir, 'check', '.hangar/plans/greeting.md');
+  assert.match(r.stderr, /"typescript-tester" fills "tester", not "reviewer"/);
+
+  // --pack <dir> replaces the installed records: a pack without these roles makes them unknown.
+  write('other/bundle.json', JSON.stringify({ name: 'typescript', hangar: { requires: ['crew-core'], roles: [] } }));
+  plan.tasks[0].reviewer = 'typescript-reviewer';
+  write('.hangar/plans/greeting.md', planMarkdown(plan));
+  r = hangar(dir, 'check', '.hangar/plans/greeting.md', '--pack', path.join(dir, 'other'));
+  assert.match(r.stderr, /no role "typescript-developer" in the plan's packs/);
+
+  // Nothing installed: the roles are reported as not checked, never passed.
+  rmSync(path.join(dir, '.agentic-bundle'), { recursive: true });
+  r = hangar(dir, 'check', '.hangar/plans/greeting.md');
+  assert.match(r.stderr, /not checked: pack "typescript" was not given \(--pack <dir>\) and is not installed here/);
 });

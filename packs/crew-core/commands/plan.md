@@ -16,8 +16,8 @@ write is the plan.
    planner role's rules. The planner returns the full plan file.
 2. **Save** it as `.hangar/plans/<plan-id>.md`. If that file exists, do not overwrite it: ask whether this is
    a replan (then follow the spec's replanning rules, section 10) or a new plan with a new id.
-3. **Check** it with `H check .hangar/plans/<plan-id>.md` (add `--pack <dir>` for each language pack whose
-   source you have). Fix every error, asking the planner again if a fix needs more research, until it passes.
+3. **Check** it with `H check .hangar/plans/<plan-id>.md`. It verifies the roles of the language packs installed
+   in the project; for a pack that is not installed, add `--pack <dir>` with its source. Fix every error, asking the planner again if a fix needs more research, until it passes.
    Read the warnings.
 4. **Ask for review, once.** Show the person the goal and non-goals, the tasks (id, title, owner, depends on,
    files, acceptance items), the open decisions as questions, the main risks, and the plan's path. Ask them to

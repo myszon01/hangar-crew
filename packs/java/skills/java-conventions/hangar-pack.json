@@ -1,0 +1,29 @@
+{
+  "name": "java",
+  "requires": [
+    "crew-core"
+  ],
+  "roles": [
+    {
+      "name": "java-developer",
+      "fills": "owner",
+      "languages": [
+        "java"
+      ]
+    },
+    {
+      "name": "java-tester",
+      "fills": "tester",
+      "languages": [
+        "java"
+      ]
+    },
+    {
+      "name": "java-reviewer",
+      "fills": "reviewer",
+      "languages": [
+        "java"
+      ]
+    }
+  ]
+}
