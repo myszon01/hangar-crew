@@ -542,6 +542,12 @@ test('tester and developer briefs print the exact try command, and the README al
   const r = spawnSync(process.execPath, tryCommand(dir, PLAN, 'T1', path.join(dir, '.claude/skills/hangar-plan/scripts/hangar.mjs')).split(' ').slice(1), { cwd: dir, encoding: 'utf8', env: noTestContext() });
   assert.equal(r.status, 1, r.stderr);
   assert.equal(readFileSync(path.join(dir, '.hangar/runs/greeting.jsonl'), 'utf8'), before);
+  // The root and the script may be spelled differently (Windows short names, macOS /private/var, a symlink).
+  if (process.platform !== 'win32') {
+    const link = path.join(tempDir(), 'link');
+    symlinkSync(dir, link);
+    assert.equal(tryCommand(link, PLAN, 'T1', path.join(dir, '.claude/skills/hangar-plan/scripts/hangar.mjs')), `node .claude/skills/hangar-plan/scripts/hangar.mjs try ${PLAN} T1`);
+  }
   // Outside the project (a user install) the path is absolute; odd characters are quoted for the shell.
   assert.equal(tryCommand('/p', 'plans/a b.md', 'T1', '/home/u/.claude/skills/hangar-plan/scripts/hangar.mjs'), "node /home/u/.claude/skills/hangar-plan/scripts/hangar.mjs try 'plans/a b.md' T1");
 });

@@ -921,7 +921,10 @@ function brief(ctx, task, s, role) {
  * names), then the plan file and the task. Absolute only when the script is outside the project (a user install).
  */
 export function tryCommand(root, planRel, taskId, script = fileURLToPath(import.meta.url)) {
-  const rel = path.relative(root, script);
+  // Both resolved the same way: Windows can spell one path short (RUNNER~1) and the other long, macOS /var and
+  // /private/var, and a plain relative() would then call the script outside the project.
+  const real = (f) => { try { return realpathSync.native(f); } catch { return path.resolve(f); } };
+  const rel = path.relative(real(root), real(script));
   const where = rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? rel.split(path.sep).join('/') : script;
   const q = (s) => (/^[\w./:@%+=-]+$/.test(s) ? s : `'${s.replaceAll("'", "'\\''")}'`);
   return `node ${q(where)} try ${q(planRel)} ${q(taskId)}`;
