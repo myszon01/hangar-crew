@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
-import { readFileSync, rmSync, symlinkSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { cpSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
-import { approvalSummary } from '../packs/crew-core/skills/hangar-plan/scripts/hangar.mjs';
+import { approvalSummary, tryCommand } from '../packs/crew-core/skills/hangar-plan/scripts/hangar.mjs';
 import { checkPlan, planDigest, taskDigest } from '../packs/crew-core/skills/hangar-plan/scripts/plan.mjs';
 import { appendEvent, checkOverrides, repairHead } from '../packs/crew-core/skills/hangar-plan/scripts/runlog.mjs';
-import { GREET_TEST, NODE_TEST, approved, cleanup, demoPlan, hangar, planMarkdown, repo, tempDir } from './helpers.js';
+import { GREET_TEST, NODE_TEST, SCRIPTS, approved, cleanup, demoPlan, hangar, planMarkdown, repo, tempDir } from './helpers.js';
 
 after(cleanup);
 const PLAN = '.hangar/plans/greeting.md';
@@ -518,3 +519,40 @@ test('a repair that hides a removed event is reported loudly and stops the run',
   assert.equal(red.status, 2);
   assert.match(red.stderr, /the run log lost events/);
 });
+
+test('tester and developer briefs print the exact try command, and the README allowlist entry covers it', () => {
+  const { dir, write } = setup();
+  // Installed the way agentic-bundle installs it for Claude Code; the script finds its own path.
+  cpSync(SCRIPTS, path.join(dir, '.claude/skills/hangar-plan/scripts'), { recursive: true });
+  const installed = (...args) => spawnSync(process.execPath, ['.claude/skills/hangar-plan/scripts/hangar.mjs', ...args], { cwd: dir, encoding: 'utf8', env: noTestContext() });
+  assert.equal(installed('start', PLAN, 'T1').status, 0);
+  const allow = readFileSync(new URL('../README.md', import.meta.url), 'utf8').match(/"Bash\((node \.claude\/skills\/hangar-plan\/scripts\/hangar\.mjs) \*\)"/);
+  assert.ok(allow, 'the README allowlist names the installed script');
+  for (const role of ['tester', 'owner']) {
+    const brief = installed('brief', PLAN, 'T1', '--role', role).stdout;
+    const cmd = brief.match(/## Run the tests\nFrom the project root, copy this command exactly:\n`([^`]+)`/)?.[1];
+    assert.equal(cmd, `node .claude/skills/hangar-plan/scripts/hangar.mjs try ${PLAN} T1`, role);
+    assert.ok(cmd.startsWith(`${allow[1]} `), `${role}: Bash(${allow[1]} *) allows it`);
+    assert.match(brief, /Never search for hangar\.mjs/);
+  }
+  assert.doesNotMatch(installed('brief', PLAN, 'T1', '--role', 'reviewer').stdout, /## Run the tests/);
+  // The printed command works as given: it runs the test command (failing now, no tests yet) and records nothing.
+  write('test/greet.test.mjs', GREET_TEST);
+  const before = readFileSync(path.join(dir, '.hangar/runs/greeting.jsonl'), 'utf8');
+  const r = spawnSync(process.execPath, tryCommand(dir, PLAN, 'T1', path.join(dir, '.claude/skills/hangar-plan/scripts/hangar.mjs')).split(' ').slice(1), { cwd: dir, encoding: 'utf8', env: noTestContext() });
+  assert.equal(r.status, 1, r.stderr);
+  assert.equal(readFileSync(path.join(dir, '.hangar/runs/greeting.jsonl'), 'utf8'), before);
+  // The root and the script may be spelled differently (Windows short names, macOS /private/var, a symlink).
+  if (process.platform !== 'win32') {
+    const link = path.join(tempDir(), 'link');
+    symlinkSync(dir, link);
+    assert.equal(tryCommand(link, PLAN, 'T1', path.join(dir, '.claude/skills/hangar-plan/scripts/hangar.mjs')), `node .claude/skills/hangar-plan/scripts/hangar.mjs try ${PLAN} T1`);
+  }
+  // Outside the project (a user install) the path is absolute; odd characters are quoted for the shell.
+  assert.equal(tryCommand('/p', 'plans/a b.md', 'T1', '/home/u/.claude/skills/hangar-plan/scripts/hangar.mjs'), "node /home/u/.claude/skills/hangar-plan/scripts/hangar.mjs try 'plans/a b.md' T1");
+});
+
+function noTestContext() {
+  const { NODE_TEST_CONTEXT, ...env } = process.env;
+  return env;
+}

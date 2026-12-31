@@ -875,6 +875,7 @@ function brief(ctx, task, s, role) {
     kind === 'code' ? `\n## Acceptance\n${task.acceptance.map((a) => `- ${a.id}: ${a.criterion}`).join('\n')}` : '',
     `\n## Test command\n\`${task.test.command}\`${task.test.cwd ? ` (in ${task.test.cwd})` : ''}`,
   ];
+  if (role === 'tester' || role === 'owner') parts.push(tryText(ctx, task));
   if (role === 'tester') {
     parts.push(`\n## You may change only\n${task.testFiles.map((f) => `- ${f}`).join('\n')}`,
       '\nWrite tests that fail now for the missing behaviour. Do not change any other file. Report each test as `path::name` with its acceptance id.');
@@ -912,6 +913,28 @@ function brief(ctx, task, s, role) {
   }
   for (const iv of s.interventions.filter((i) => i.note)) parts.push(`\n## Guidance from ${iv.by}\n${iv.note}`);
   return parts.filter(Boolean).join('\n');
+}
+
+/**
+ * The exact command a tester or developer runs the task's tests with: this script by its path from the project
+ * root (what roles start in, and what an allowlist entry such as `Bash(node .claude/skills/hangar-plan/scripts/hangar.mjs *)`
+ * names), then the plan file and the task. Absolute only when the script is outside the project (a user install).
+ */
+export function tryCommand(root, planRel, taskId, script = fileURLToPath(import.meta.url)) {
+  // Both resolved the same way: Windows can spell one path short (RUNNER~1) and the other long, macOS /var and
+  // /private/var, and a plain relative() would then call the script outside the project.
+  const real = (f) => { try { return realpathSync.native(f); } catch { return path.resolve(f); } };
+  const rel = path.relative(real(root), real(script));
+  const where = rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? rel.split(path.sep).join('/') : script;
+  const q = (s) => (/^[\w./:@%+=-]+$/.test(s) ? s : `'${s.replaceAll("'", "'\\''")}'`);
+  return `node ${q(where)} try ${q(planRel)} ${q(taskId)}`;
+}
+
+function tryText(ctx, task) {
+  return `\n## Run the tests
+From the project root, copy this command exactly:
+\`${tryCommand(ctx.root, ctx.planRel, task.id)}\`
+It runs the test command above as red and green will (with \`{report}\` inside the project) and records nothing. Never search for hangar.mjs, and do not run the test command another way: it may not be allowed.`;
 }
 
 /** What a run's report says, for a brief: how many tests ran and how they ended. */

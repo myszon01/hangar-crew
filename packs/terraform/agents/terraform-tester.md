@@ -32,7 +32,7 @@ Read the `terraform-conventions` skill first, then the project's existing `.tfte
 - Fail for the right reason: a failed `assert` on the behaviour, or an error on exactly the output, variable
   or resource the task adds. Say which in your reply. A test file that does not parse is not a red.
 - **Never write outside the project**: no scratch copies, reports or temporary files in `/tmp` or anywhere else.
-- Run the tests with `hangar.mjs try <plan> <task>` (never a bare `terraform test`) and check that each new
+- Run the tests with the `hangar.mjs try` command in your brief's "Run the tests" section, copied exactly (never search for `hangar.mjs`, never a bare `terraform test`), and check that each new
   run fails on its assertion, or on the missing piece the task adds. Never run `init`, `apply`, `destroy`
   or a real `plan`.
 

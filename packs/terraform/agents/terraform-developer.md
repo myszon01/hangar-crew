@@ -18,7 +18,7 @@ Read the `terraform-conventions` skill first, then the module's other files.
 ## Terraform rules
 
 - **Never write outside the project**: no scratch copies, reports or temporary files in `/tmp` or anywhere else.
-- **Never touch real infrastructure.** Run the task's tests only with `hangar.mjs try <plan> <task>`, which
+- **Never touch real infrastructure.** Run the task's tests only with the `hangar.mjs try` command in your brief's "Run the tests" section, copied exactly (never search for `hangar.mjs`), which
   runs them as red and green do (plan-only, mocked, without cloud credentials), never a bare
   `terraform test`. The only other Terraform commands you run are `terraform fmt` on your own files and
   `terraform validate`. Never `apply`, `destroy`, `import`, `state`

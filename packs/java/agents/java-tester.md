@@ -29,9 +29,11 @@ Read the `java-conventions` skill first, then two or three existing tests near t
 - Tests must be independent of order, time zone, locale and the clock: inject a `Clock` or use the project's
   fixtures. No `Thread.sleep` to wait for async work; use the project's way (latches, Awaitility).
 - **Never write outside the project**: no scratch copies, reports or temporary files in `/tmp` or anywhere
-  else. To run the task's tests, use `hangar.mjs try <plan> <task>` (in the `hangar-plan` skill's `scripts/`
-  folder): it fills in `{report}` inside the project, runs the command as red and green will, and records
-  nothing.
+  else.
+- **Run the tests with the command in your brief's "Run the tests" section**, copied exactly, from the
+  project root. It runs the task's test command as red and green will, with `{report}` inside the project, and
+  records nothing. Never search for `hangar.mjs`, and never run the test command another way (`npm test`, a
+  bare runner): it may not be allowed.
 - Run the task's test command (wrapper, offline, `--rerun` on Gradle) and check that each new test fails on
   its assertion, or, for a brand-new class or method, on compiling exactly that.
 

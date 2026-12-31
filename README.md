@@ -90,20 +90,21 @@ against a pack's source instead.
 ### Running Claude Code without prompts
 
 For `claude -p '/build …'` (or any session you do not watch), allow only what the loop runs, not every `node`
-command: `Bash(node *)` lets a role write anywhere `node` can. For a TypeScript project whose tests run on
-`node --test`, with `acceptEdits` for the edits inside the project:
+command: `Bash(node *)` lets a role write anywhere `node` can. With `acceptEdits` for the edits inside the
+project:
 
 ```bash
 claude -p '/build .hangar/plans/<plan>.md' --permission-mode acceptEdits --allowedTools \
   "Bash(node .claude/skills/hangar-plan/scripts/hangar.mjs *)" \
-  "Bash(node --test *)" \
   "Bash(git status*)" "Bash(git diff*)" "Bash(git log*)"
 ```
 
-Add the project's own test command (`Bash(npx --no vitest run *)`, `Bash(./gradlew test *)`, …) the same way.
-Test commands still run code under test with your permissions, which is what red and green are for; the runner
-keeps their reports inside the project (`{report}` is a folder under `.hangar/runs/`). Keep the default
-permission mode when a person can answer prompts.
+The first entry covers every step of the loop and the testers' and developers' own test runs: their brief
+prints the exact command, `node .claude/skills/hangar-plan/scripts/hangar.mjs try <plan file> <task>`, which
+runs the task's test command for them, so the test command itself (`npm test`, `./gradlew test`, …) need not be
+allowed. Test commands still run code under test with your permissions, which is what red and green are for;
+the runner keeps their reports inside the project (`{report}` is a folder under `.hangar/runs/`). Keep the
+default permission mode when a person can answer prompts.
 
 `node scripts/each-pack.mjs <command> …` runs the same command for every pack in `packs/`.
 
