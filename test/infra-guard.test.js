@@ -74,6 +74,7 @@ test('the HCL reader reads blocks, labels, attributes, templates and heredocs, a
 
 test('terraform and tofu are found through paths, wrappers and global options', () => {
   assert.deepEqual(infraInvocations('cd infra && /opt/tf/terraform -chdir=mod test -filter=tests/a.tftest.hcl').map((i) => [i.tool, i.chdir, i.sub]), [['terraform', 'mod', 'test']]);
+  assert.deepEqual(infraInvocations('C:\\tools\\Terraform.EXE test').map((i) => i.tool), ['terraform'], 'named the same on every OS');
   assert.deepEqual(infraInvocations('env FOO=1 "C:\\tools\\tofu.exe" fmt -check; terraform validate').map((i) => i.sub), ['fmt', 'validate']);
   assert.deepEqual(infraInvocations('node --test test/a.test.js'), []);
 });

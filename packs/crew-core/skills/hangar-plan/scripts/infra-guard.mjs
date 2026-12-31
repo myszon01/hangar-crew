@@ -202,7 +202,7 @@ export function infraInvocations(command) {
     const sub = j < ws.length && !OPERATORS.test(ws[j]) ? ws[j] : '';
     const args = [];
     for (j++; j < ws.length && !OPERATORS.test(ws[j]); j++) args.push(ws[j]);
-    found.push({ tool: path.basename(ws[i].replaceAll('\\', '/')), chdir, sub, args, prefix });
+    found.push({ tool: path.basename(ws[i].replaceAll('\\', '/')).replace(/\.exe$/i, '').toLowerCase(), chdir, sub, args, prefix });
     i = j - 1;
   }
   return found;
