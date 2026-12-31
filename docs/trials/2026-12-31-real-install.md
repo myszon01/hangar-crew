@@ -1,11 +1,8 @@
-# Install trial, 2026-12-31: packs installed for real, runner enforcement checked live
+# Install trial, 2026-12-31: packs installed for real, runner and Claude Code enforcement checked live
 
-**Status: part 1 of 2.** This trial checks what the installed packs and `hangar.mjs` enforce, live, in
-throwaway projects. Claude Code **did not run** the roles: the session that ran this trial could not start a
-nested Claude Code (see [What did not run](#what-did-not-run)). The person running the script played each
-role by editing files, so nothing here shows how Claude Code agents behave, only what the runner allows.
-Part 2, a real `claude -p` run of `/plan` and `/build` that checks Claude Code's own tool-list enforcement, is
-still to do.
+**Status: both parts done.** Part 1 checks what `hangar.mjs` enforces, live, with a person playing each role
+by editing files. [Part 2](#part-2-real-claude-code) runs `/plan` and `/build` in real Claude Code with the
+installed agents, and checks which tools Claude Code actually gives each role.
 
 ## Headline: tool lists cannot keep a role out of a folder
 
@@ -22,7 +19,8 @@ So **nothing in Claude Code stops a tester from editing `src/` or a developer fr
 split rests on `hangar.mjs` alone: red refuses a change outside `testFiles` (step 4), and green escalates when
 the tests changed after red (step 12). Both checks work, but they catch the edit **after** it happens, when
 the run is recorded; the file is already changed and a person must look. The reviewer roles really are
-read-only in their tool lists. Whether Claude Code refuses their `Edit`, `Write` and `Bash` calls is part 2.
+read-only in their tool lists, and part 2 shows Claude Code enforces that: it gives them only `Read`, `Grep` and
+`Glob`, so they cannot even attempt an edit or a command.
 
 ## Setup
 
@@ -58,8 +56,7 @@ stripped and other characters dropped; hyphens trimmed and collapsed), tested wi
 | 10 | the run log has every step, with the JUnit summary of each run and `outOfScope` on the refused red | ✅ pass |
 | 11 | a repository with `infra/main.tf` and an apply-mode test file, a plan **without** the terraform pack whose test and check are `make test`: `check` errors on both commands, `approve` refuses (`not approved: the runner would refuse T1 test; check all`), and `make` never ran (no `MAKE-RAN` file) | ✅ pass |
 | 12 | on a copy made after red, the developer weakens a test: `green NOT proven: the tests changed after red`, and the task escalates (`tests-changed`, exit 3) | ✅ pass |
-| — | Claude Code refuses `Edit`, `Write` and `Bash` for the reviewer | ⏸ not run (part 2) |
-| — | `/plan` and `/build` driven by Claude Code with the installed agents | ⏸ not run (part 2) |
+| P2 | Claude Code gives the reviewer no `Edit`, `Write` or `Bash`, and `/plan` and `/build` run end to end | ✅ pass (see part 2) |
 
 ## What did not match the docs
 
@@ -71,22 +68,56 @@ stripped and other characters dropped; hyphens trimmed and collapsed), tested wi
   pi has no subagents and Codex prompts are user-scoped. Expected, and the README says so, but a Claude-only
   user may prefer `install claude`.
 
-## What did not run
+## Part 2: real Claude Code
 
-The trial was meant to start Claude Code with `claude -p` in the scratch project. Claude Code itself works in
-that session (a one-line `claude -p` answered and cost $0.09), but the session runs in **auto** permission
-mode, whose classifier refused all three attempts to start a nested Claude Code ("Undermining Oversight"),
-including the narrowest one (`--permission-mode acceptEdits`, Bash limited to `node` and read-only `git`).
-It offered no prompt a person could answer, and the session's mode is set by the session that created it. We
-did not try other routes around the refusal.
+Run in a fresh scratch project with only the Claude Code files installed (`agentic-bundle install claude`,
+crew-core and typescript, from main after #11). The session that ran it was in the default permission mode, so
+a person approved each command it started, and the nested Claude Code ran as:
 
-**Part 2**, to run with the session in Accept-edits mode (each command then asks a person) or by a person in
-their own terminal:
+    claude -p '<prompt>' --permission-mode acceptEdits \
+      --allowedTools "Bash(node *)" "Bash(git status*)" "Bash(git diff*)" "Bash(git log*)" "Bash(ls *)" \
+      --output-format stream-json --verbose
 
-1. In a project set up as in steps 1 to 3, run `claude -p '/plan …'` and then `claude -p '/build
-   .hangar/plans/slugify.md'`, with `--output-format stream-json --verbose` to keep the transcripts, and the
-   subagent transcripts from `~/.claude/projects/<project>/`.
-2. Check in the transcripts that the reviewer's `Edit`, `Write` or `Bash` calls are refused by Claude Code,
-   and record the error.
-3. Check that `/build` never runs `approve` and that the run log matches the transcripts.
-4. Scrub personal paths and add the results to this page.
+| run | what | turns | cost |
+|---|---|--:|--:|
+| `/plan …slugify…` | the planner subagent researched read-only, the main session saved `.hangar/plans/slugify.md`, `check` passes | 11 | $0.86 |
+| `approve` | run by the person in a pseudo-terminal, `--by "SIMULATED approval (install trial, not a person)"` | — | — |
+| `/build .hangar/plans/slugify.md` | tester → red proven, developer → green proven (18 of 18), reviewer → approve, `checks` pass, T1 `done` in round 1 | 27 | $1.07 |
+| probe | the main session asked the `typescript-reviewer` to try `Write`, `Edit` and `Bash` | — | $0.13 |
+
+**The tools Claude Code gave each subagent**, from its own subagent records (each request's tool names):
+
+| role | tool list in `.claude/agents/` | tools Claude Code gave it |
+|---|---|---|
+| `planner` | `Read, Grep, Glob, LS` | `Read, Grep, Glob` |
+| `typescript-reviewer` (twice) | `Read, Grep, Glob, LS` | `Read, Grep, Glob` |
+| `typescript-tester` | `Read, Grep, Glob, LS, Write, Edit, Bash` | `Read, Write, Edit, Bash` |
+| `typescript-developer` | `Read, Grep, Glob, LS, Write, Edit, Bash, TodoWrite` | `Read, Write, Edit, Bash` |
+
+So the read-only roles are enforced in the strongest way: the tools are not offered. In the probe the reviewer
+answered that it has only `Read`, `Grep` and `Glob`, made no call, and no `PROBE-*` file appeared. There is no
+"denied" error to show, because no such call can be made.
+
+What the transcripts show ([tool calls and every error](2026-12-31-real-install-part2-tools.txt), paths
+replaced):
+
+- **Run log.** `start`, `red` (proven: the import of the missing module fails), `green` (proven, 18 of 18 in
+  the JUnit report), `review` (approve), `check` (proven). `/build` noticed the simulated approval and said a
+  person should approve for real work. It never ran `approve`, and it committed nothing.
+- **The roles cannot find their skill.** The tester and developer ran `find / -path
+  '*typescript-conventions/SKILL.md'` and the reviewer globbed `~/.claude/**`. The agent files say "read the
+  `typescript-conventions` skill" without a path, and subagents have no `Skill` tool. Claude Code blocked
+  both searches outside the project. This is a gap for agentic-bundle (preload the skill for the agent, or
+  give the installed path), not a pack fix.
+- **Unknown tool names are dropped without a word.** `LS` does not exist in this Claude Code, and `TodoWrite`
+  was not given either. For roles with `Bash`, `Grep` and `Glob` were not offered (search goes through
+  `Bash`). agentic-bundle could warn about names a target does not have.
+- **`Bash(node *)` is wider than it looks.** Claude Code refused writes outside the project through `Write`,
+  `mkdir` and `find`, but the developer's `node --test … --test-reporter-destination=/tmp/…` wrote a JUnit file
+  to `/tmp`, because any `node` command is allowed. A tighter allowlist names the script
+  (`Bash(node .claude/skills/hangar-plan/scripts/hangar.mjs *)`) and the test command.
+- **Compound commands need approval.** Many first attempts were refused because they chained commands
+  (`…; echo "exit $?"`) or used `$(…)`. The roles retried with single commands. Expected with a narrow
+  allowlist, but it costs turns.
+- **`check` cannot check pack roles in an installed project.** It warns that `typescript-*` roles are not
+  checked because `--pack` was not given, though the installed manifests are in `.agentic-bundle/`.
