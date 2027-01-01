@@ -12,7 +12,8 @@
   "scripts": {
     "test": "node --test",
     "validate": "node scripts/each-pack.mjs validate",
-    "build": "node scripts/each-pack.mjs build all --out dist"
+    "build": "node scripts/each-pack.mjs build all --out dist",
+    "approve": "node scripts/approve.mjs"
   },
   "engines": {
     "node": ">=24"
