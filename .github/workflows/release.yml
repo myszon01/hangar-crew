@@ -1,0 +1,126 @@
+name: Release
+
+# Push a tag like v0.2.0 on main to release one npm package per pack per target (see README → Releasing).
+# Packages are *staged* on npm by default and go live once a maintainer approves them with 2FA
+# (`npm run approve`). Run manually for a dry run. The root package is private and never published.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: Build and pack everything, but don't publish
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  id-token: write # npm trusted publishing (OIDC), if configured
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      list: ${{ steps.list.outputs.list }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+      - run: npm ci
+      - run: npm test
+      - run: npm run validate
+      - name: Tag, package.json and every pack's bundle.json version must match
+        if: github.ref_type == 'tag'
+        run: |
+          pkg=$(node -p "require('./package.json').version")
+          echo "tag=$GITHUB_REF_NAME package.json=$pkg"
+          status=0
+          if [ "$GITHUB_REF_NAME" != "v$pkg" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match package.json version $pkg (expected v$pkg)"
+            status=1
+          fi
+          for f in packs/*/bundle.json; do
+            v=$(node -p "require('./$f').version")
+            echo "$f=$v"
+            if [ "$v" != "$pkg" ]; then
+              echo "::error file=$f::version $v does not match package.json version $pkg"
+              status=1
+            fi
+          done
+          exit $status
+      - id: list
+        run: echo "list=$(node scripts/packages.mjs)" >> "$GITHUB_OUTPUT"
+
+  publish:
+    name: ${{ matrix.package }}
+    needs: prepare
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        package: ${{ fromJSON(needs.prepare.outputs.list) }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          registry-url: https://registry.npmjs.org
+      - run: npm ci
+      - id: pack
+        env:
+          PACKAGE: ${{ matrix.package }}
+        run: |
+          scripts/pack.sh "$PACKAGE" artifacts
+          # Artifact names can't contain ":".
+          echo "artifact=$(echo "$PACKAGE" | tr : -)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ${{ steps.pack.outputs.artifact }}
+          path: artifacts/*.tgz
+          if-no-files-found: error
+      - name: npm with staged publishing
+        run: npm install -g npm@12
+      - name: Stage on npm (or publish, if NPM_PUBLISH_MODE=publish)
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          # "stage" (default): upload without 2FA; a maintainer approves with `npm run approve`.
+          # "publish": go live immediately; needs a token (or trusted publisher) allowed to publish.
+          MODE: ${{ vars.NPM_PUBLISH_MODE || 'stage' }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry-run }}
+        run: |
+          tgz=$(ls ./artifacts/*.tgz)
+          meta=$(tar -xOzf "$tgz" package/package.json)
+          name=$(node -p "JSON.parse(process.argv[1]).name" "$meta")
+          version=$(node -p "JSON.parse(process.argv[1]).version" "$meta")
+          if npm view "$name@$version" version >/dev/null 2>&1; then
+            echo "$name@$version is already published; skipping" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [ "$MODE" = stage ]; then
+            # Re-runs: a version that is already staged can't be staged again.
+            staged=$(npm stage list "$name" --json 2>/dev/null || echo '[]')
+            if node -e "process.exit(JSON.parse(process.argv[1]).some(i => i.version === process.argv[2] && i.status !== 'rejected') ? 0 : 1)" "$staged" "$version"; then
+              echo "$name@$version is already staged; skipping" | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            cmd="npm stage publish"
+          else
+            cmd="npm publish"
+          fi
+          # No --access: it would override the publishConfig.access each package carries
+          # (from npm.access in the pack's bundle.json; "public" by default).
+          flags=""
+          note=""
+          if [ "$DRY_RUN" = true ]; then flags="--dry-run"; note="(dry run) "; fi
+          $cmd "$tgz" $flags
+          if [ "$MODE" = stage ]; then
+            echo "${note}Staged \`$name@$version\`: approve with \`npm run approve\` (2FA)." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "${note}Published \`$name@$version\`." >> "$GITHUB_STEP_SUMMARY"
+          fi

@@ -199,6 +199,49 @@ A pack is a folder in `packs/` in the [agentic-bundle harness format](https://gi
 `keywords`. `docs/plan-format.md` is the spec; the copy in
 `packs/crew-core/skills/hangar-plan/references/` must stay identical (a test checks it).
 
+## Releasing
+
+A release publishes one npm package per pack per agent, built with `agentic-bundle build <target> --npm`:
+`@myszon01/<pack>-<target>`, e.g. `@myszon01/crew-core-claude` (`node scripts/packages.mjs --names` lists them
+all). The root package (`@myszon01/hangar-crew`) is private and never published. All packs share one version:
+the tag, `package.json` and every `packs/*/bundle.json` must match.
+
+```bash
+# 1. Bump the version on a branch and merge it through a pull request
+git switch -c release/v0.2.0 origin/main
+npm version minor --no-git-tag-version     # package.json; set the same "version" in every packs/*/bundle.json
+git commit -am "chore: release v0.2.0"
+git push -u origin release/v0.2.0          # open a PR, get it reviewed, merge it
+
+# 2. Tag main; the tag starts the Release workflow
+git switch main && git pull
+git tag v0.2.0 && git push origin v0.2.0
+```
+
+The first release (`v0.1.0`) needs no version bump: tag the current `main`.
+
+The Release workflow runs the tests and `validate`, checks the versions, then packs every package (each is
+also kept as a workflow artifact) and **stages** it on npm with `npm stage publish`. Staged packages stay
+private until you approve them with 2FA:
+
+```bash
+npm install -g npm@12 && npm login
+npm run approve                  # or: npm run approve -- --dry-run, npm run approve -- 0.2.0
+```
+
+Versions that are already published or staged are skipped, so re-running a release is safe. *Actions →
+Release → Run workflow* does a dry run: it builds and packs everything but publishes nothing. The workflow's
+summary lists every package.
+
+**One-time npm setup:**
+1. Add a granular npm access token as the repository secret `NPM_TOKEN` (*Settings → Secrets and variables →
+   Actions*). It needs read/write access to the `@myszon01` scope and must be allowed to publish new packages
+   under it; it does not need to bypass 2FA, because staged packages are approved by hand.
+2. After the first release, when the packages exist: configure npm **Trusted Publishing** for each one (on
+   npmjs.com, *Settings → Trusted Publisher → GitHub Actions*, this repository and `release.yml`), then set the
+   repository variable `NPM_PUBLISH_MODE` to `publish` to publish directly without a token, and delete the
+   `NPM_TOKEN` secret. Leave the variable unset to keep staging and approving with 2FA.
+
 ## License
 
 MIT
