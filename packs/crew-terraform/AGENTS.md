@@ -1,8 +1,8 @@
 # Hangar Crew: Terraform
 
-This project also uses the Hangar Crew **terraform** pack, on top of crew-core. For Terraform tasks a plan can
+This project also uses the Hangar Crew **crew-terraform** pack, on top of crew-core. For Terraform tasks a plan can
 name `terraform-developer` as the owner, `terraform-tester` as the tester and `terraform-reviewer` as the
-reviewer (with `"packs": ["crew-core", "terraform"]`). They follow crew-core's rules and add the project
+reviewer (with `"packs": ["crew-core", "crew-terraform"]`). They follow crew-core's rules and add the project
 conventions in the `terraform-conventions` skill.
 
 - Nothing in the build loop touches real infrastructure: never run `terraform apply`, `destroy`, `import`,

@@ -1,7 +1,7 @@
 {
-  "name": "terraform",
+  "name": "crew-java",
   "version": "0.1.0",
-  "description": "Hangar Crew Terraform pack: Terraform developer, tester and reviewer roles for the crew-core build loop, and the offline, plan-only conventions they follow.",
+  "description": "Hangar Crew Java pack: Java and Kotlin-on-the-JVM developer, tester and reviewer roles for the crew-core build loop, and the Maven and Gradle conventions they follow.",
   "author": {
     "name": "myszon01"
   },
@@ -10,9 +10,10 @@
   "keywords": [
     "hangar-pack",
     "hangar-crew",
-    "terraform",
-    "hcl",
-    "infrastructure-as-code",
+    "java",
+    "jvm",
+    "maven",
+    "gradle",
     "tdd",
     "subagents"
   ],
@@ -31,24 +32,24 @@
     ],
     "roles": [
       {
-        "name": "terraform-developer",
+        "name": "java-developer",
         "fills": "owner",
         "languages": [
-          "terraform"
+          "java"
         ]
       },
       {
-        "name": "terraform-tester",
+        "name": "java-tester",
         "fills": "tester",
         "languages": [
-          "terraform"
+          "java"
         ]
       },
       {
-        "name": "terraform-reviewer",
+        "name": "java-reviewer",
         "fills": "reviewer",
         "languages": [
-          "terraform"
+          "java"
         ]
       }
     ]

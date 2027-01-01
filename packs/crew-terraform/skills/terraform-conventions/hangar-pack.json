@@ -1,5 +1,5 @@
 {
-  "name": "terraform",
+  "name": "crew-terraform",
   "requires": [
     "crew-core"
   ],

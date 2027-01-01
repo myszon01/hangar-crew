@@ -1,5 +1,5 @@
 {
-  "name": "java",
+  "name": "crew-java",
   "requires": [
     "crew-core"
   ],

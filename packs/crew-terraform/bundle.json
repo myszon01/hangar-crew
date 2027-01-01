@@ -1,7 +1,7 @@
 {
-  "name": "typescript",
+  "name": "crew-terraform",
   "version": "0.1.0",
-  "description": "Hangar Crew TypeScript pack: TypeScript and JavaScript developer, tester and reviewer roles for the crew-core build loop, and the project conventions they follow.",
+  "description": "Hangar Crew Terraform pack: Terraform developer, tester and reviewer roles for the crew-core build loop, and the offline, plan-only conventions they follow.",
   "author": {
     "name": "myszon01"
   },
@@ -10,9 +10,9 @@
   "keywords": [
     "hangar-pack",
     "hangar-crew",
-    "typescript",
-    "javascript",
-    "node",
+    "terraform",
+    "hcl",
+    "infrastructure-as-code",
     "tdd",
     "subagents"
   ],
@@ -31,19 +31,25 @@
     ],
     "roles": [
       {
-        "name": "typescript-developer",
+        "name": "terraform-developer",
         "fills": "owner",
-        "languages": ["typescript", "javascript"]
+        "languages": [
+          "terraform"
+        ]
       },
       {
-        "name": "typescript-tester",
+        "name": "terraform-tester",
         "fills": "tester",
-        "languages": ["typescript", "javascript"]
+        "languages": [
+          "terraform"
+        ]
       },
       {
-        "name": "typescript-reviewer",
+        "name": "terraform-reviewer",
         "fills": "reviewer",
-        "languages": ["typescript", "javascript"]
+        "languages": [
+          "terraform"
+        ]
       }
     ]
   }

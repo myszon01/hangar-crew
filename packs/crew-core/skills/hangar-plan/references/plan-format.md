@@ -378,9 +378,9 @@ Flags that write a report, for common runners (`{report}` as above):
 ### 4.9 Infrastructure tools
 
 A test or check command can create, change or destroy real infrastructure with the credentials of the machine
-it runs on, and red runs before any review. A plan is an **infrastructure plan** when it uses the `terraform`
-pack, a task's `files` or `testFiles` include `*.tf`, `*.tofu` or `*.tftest.hcl` files, or the project
-holds such a file (or `*.tofutest.hcl`, `*.tf.json`) anywhere, tracked, untracked or ignored, outside `.git`
+it runs on, and red runs before any review. A plan is an **infrastructure plan** when it uses the
+`crew-terraform` pack, a task's `files` or `testFiles` include `*.tf`, `*.tofu` or `*.tftest.hcl` files, or the
+project holds such a file (or `*.tofutest.hcl`, `*.tf.json`) anywhere, tracked, untracked or ignored, outside `.git`
 and `.terraform/providers`, or a link to a folder outside the project or into those two. The runner looks again before every run, since a role
 can add a Terraform file after approval; a project too large to scan counts as one. In an
 infrastructure plan, every test and check command MUST be exactly one direct `terraform` or `tofu` call (by
@@ -422,8 +422,8 @@ the network remain), which is why the parse check comes first.
 ## 5. Roles and packs
 
 A **role** is an agent of a pack, named `^[a-z0-9]+(?:-[a-z0-9]+)*$`. crew-core's roles have bare names; every
-other pack's roles are named `<pack>-<role>`, e.g. `typescript-developer`. Bare names are reserved for
-crew-core.
+other pack's roles are named `<prefix>-<role>`, where the prefix is the pack's name without a leading `crew-`,
+e.g. `typescript-developer` in the `crew-typescript` pack. Bare names are reserved for crew-core.
 
 Each role **fills** one slot: `planner`, `tester`, `owner` or `reviewer`. A task's `owner` MUST be a role that
 fills `owner` (`planner` for `kind: "plan"`), its `tester` one that fills `tester`, and its `reviewer` one that
@@ -431,7 +431,7 @@ fills `reviewer`. Packs declare their roles in their agentic-bundle `bundle.json
 
 ```json
 {
-  "name": "typescript",
+  "name": "crew-typescript",
   "keywords": ["hangar-pack"],
   "hangar": {
     "requires": ["crew-core"],
@@ -670,7 +670,7 @@ Rollback: revert the branch; nothing is migrated.
   "revision": 1,
   "goal": "Users can download the report table as RFC 4180 CSV.",
   "nonGoals": ["Excel export", "Streaming very large reports"],
-  "packs": ["crew-core", "typescript"],
+  "packs": ["crew-core", "crew-typescript"],
   "decisions": [
     { "id": "D1", "text": "Use a hand-written serializer; no new dependency.", "status": "decided", "by": "human" }
   ],

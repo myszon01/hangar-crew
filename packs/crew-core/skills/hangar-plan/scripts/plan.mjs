@@ -58,6 +58,9 @@ export const CREW_CORE = {
   ],
 };
 
+/** The prefix of a pack's role names: its name without a leading "crew-" (crew-typescript: typescript-developer). */
+export const rolePrefix = (pack) => String(pack).replace(/^crew-/, '');
+
 const PLAN_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const ROLE = PLAN_ID;
 const TASK_ID = /^T[0-9]+$/;
@@ -377,7 +380,7 @@ export function checkPlan(plan, { packs = [] } = {}) {
       if (role.fills !== fills) errors.push(`${where}: "${name}" fills "${role.fills}", not "${fills}"`);
       return;
     }
-    const owner = (plan.packs ?? []).find((p) => name.startsWith(`${p}-`));
+    const owner = (plan.packs ?? []).find((p) => name.startsWith(`${rolePrefix(p)}-`));
     if (owner && unknownPacks.includes(owner)) warnings.push(`${where}: "${name}" not checked: pack "${owner}" was not given (--pack <dir>) and is not installed here`);
     else errors.push(`${where}: no role "${name}" in the plan's packs (${(plan.packs ?? ['crew-core']).join(', ')})`);
   };

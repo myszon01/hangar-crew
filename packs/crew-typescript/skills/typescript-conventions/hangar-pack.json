@@ -1,5 +1,5 @@
 {
-  "name": "typescript",
+  "name": "crew-typescript",
   "requires": [
     "crew-core"
   ],

@@ -243,9 +243,9 @@ test('Terraform must be called directly: no assignments, env, shells, make or re
   assert.match(commandShape(`cd infra && ${TEST}`, { infra: false }), /mentions terraform/);
   assert.equal(commandShape('make test', { infra: false }), undefined);
   assert.equal(commandShape('node --test test/terraform.test.js', { infra: false }), undefined, 'a file named terraform is not a call');
-  // A plan is an infrastructure plan when it uses the terraform pack or writes Terraform files.
+  // A plan is an infrastructure plan when it uses the crew-terraform pack or writes Terraform files.
   assert.equal(isInfraPlan(demoPlan()), false);
-  assert.equal(isInfraPlan(demoPlan({ packs: ['crew-core', 'terraform'] })), true);
+  assert.equal(isInfraPlan(demoPlan({ packs: ['crew-core', 'crew-terraform'] })), true);
   const tfPlan = demoPlan();
   tfPlan.tasks[0].testFiles = ['infra/tests/a.tftest.hcl'];
   assert.equal(isInfraPlan(tfPlan), true);
@@ -263,7 +263,7 @@ test('only unaliased mocks count, test files configure no real provider, and pro
 test('the plan checker and approval show what the runner will refuse in an infrastructure plan', async () => {
   const { checkPlan } = await import('../packs/crew-core/skills/hangar-plan/scripts/plan.mjs');
   const { approvalSummary } = await import('../packs/crew-core/skills/hangar-plan/scripts/hangar.mjs');
-  const plan = demoPlan({ packs: ['crew-core', 'terraform'], checks: [{ name: 'fmt', command: 'terraform fmt -check -recursive' }, { name: 'make', command: 'make test' }] });
+  const plan = demoPlan({ packs: ['crew-core', 'crew-terraform'], checks: [{ name: 'fmt', command: 'terraform fmt -check -recursive' }, { name: 'make', command: 'make test' }] });
   plan.tasks = [{ ...plan.tasks[0], files: ['main.tf'], testFiles: ['tests/main.tftest.hcl'], test: { command: `${TEST.replace('"/r/junit.xml"', '"{report}/junit.xml"')}`, report: { format: 'junit' } } }];
   const { errors } = checkPlan(plan);
   assert.deepEqual(errors.map((e) => e.split(':')[0]), ['checks[1].command']);
@@ -275,7 +275,7 @@ test('the plan checker and approval show what the runner will refuse in an infra
 });
 
 test('end to end: a renamed terraform binary in an infrastructure plan is refused before anything runs', () => {
-  const plan = demoPlan({ packs: ['crew-core', 'terraform'], checks: [{ name: 'fmt', command: `${FAKE_TF} fmt -check` }] });
+  const plan = demoPlan({ packs: ['crew-core', 'crew-terraform'], checks: [{ name: 'fmt', command: `${FAKE_TF} fmt -check` }] });
   const renamed = path.join('tools', process.platform === 'win32' ? 'tf.exe' : 'tf');
   plan.tasks = [{
     id: 'T1', title: 'Bucket', owner: 'developer', files: ['main.tf'], testFiles: ['tests/main.tftest.hcl'],
@@ -297,7 +297,7 @@ test('end to end: a renamed terraform binary in an infrastructure plan is refuse
 });
 
 test('a project with Terraform files anywhere is infrastructure, at every run: globs, folders, new and ignored files', () => {
-  // The plan names folders and globs, not .tf files, and has no terraform pack: the project still holds Terraform.
+  // The plan names folders and globs, not .tf files, and has no crew-terraform pack: the project still holds Terraform.
   const plan = demoPlan({ checks: [{ name: 'all', command: 'make test' }] });
   plan.tasks = [{ ...plan.tasks[0], files: ['infra/**'], testFiles: ['infra/tests/**'], test: { command: 'make test', report: { format: 'junit', path: 'reports' } } }];
   assert.equal(isInfraPlan(plan), false, 'nothing in the plan itself says Terraform');
@@ -356,7 +356,7 @@ test('-chdir, fmt, a project .terraformrc and the program that would run are all
   copyFileSync(FAKE_PATH, path.join(root, 'bin', path.basename(FAKE_PATH)));
   assert.match(resolveTool('terraform test', { root, cwd: root, env: env(path.join(root, 'bin')) }).error, /inside the project, where the code under test could have put it/);
   assert.match(resolveTool('terraform test', { root, cwd: root, env: env(parent) }).error, /terraform was not found on PATH/);
-  const plan = demoPlan({ packs: ['crew-core', 'terraform'], checks: [{ name: 'fmt', command: `${FAKE_TF} fmt -check` }] });
+  const plan = demoPlan({ packs: ['crew-core', 'crew-terraform'], checks: [{ name: 'fmt', command: `${FAKE_TF} fmt -check` }] });
   plan.tasks = [];
   const text = approvalSummary(plan, 'sha256:x', { root, files: [] });
   assert.ok(text.includes(`check fmt:  ${FAKE_TF} fmt -check\n      runs ${realpathSync.native(FAKE_PATH)}\n      guarded: fmt only`), text);

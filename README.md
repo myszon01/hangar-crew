@@ -9,9 +9,9 @@ own in any of those agents; Agent Hangar lets you pick packs per project or per 
 | pack | status | what's in it |
 |------|--------|--------------|
 | [`crew-core`](packs/crew-core) | 0.1.0 (unreleased) | `planner`, `tester`, `developer`, `reviewer` roles; `/plan` and `/build`; the `hangar-plan` skill |
-| [`typescript`](packs/typescript) | 0.1.0 (unreleased) | `typescript-developer`, `typescript-tester`, `typescript-reviewer` roles; the `typescript-conventions` skill. Needs crew-core |
-| [`java`](packs/java) | 0.1.0 (unreleased) | `java-developer`, `java-tester`, `java-reviewer` roles; the `java-conventions` skill (Maven and Gradle). Needs crew-core |
-| [`terraform`](packs/terraform) | 0.1.0 (unreleased) | `terraform-developer`, `terraform-tester`, `terraform-reviewer` roles; the `terraform-conventions` skill (`terraform test`, mocked providers, plan only, never real infrastructure). Needs crew-core |
+| [`crew-typescript`](packs/crew-typescript) | 0.1.0 (unreleased) | `typescript-developer`, `typescript-tester`, `typescript-reviewer` roles; the `typescript-conventions` skill. Needs crew-core |
+| [`crew-java`](packs/crew-java) | 0.1.0 (unreleased) | `java-developer`, `java-tester`, `java-reviewer` roles; the `java-conventions` skill (Maven and Gradle). Needs crew-core |
+| [`crew-terraform`](packs/crew-terraform) | 0.1.0 (unreleased) | `terraform-developer`, `terraform-tester`, `terraform-reviewer` roles; the `terraform-conventions` skill (`terraform test`, mocked providers, plan only, never real infrastructure). Needs crew-core |
 | `python`, `go` | planned | |
 | research, writing, data, ops, personal knowledge | later | non-coding packs |
 
@@ -57,10 +57,10 @@ own in any of those agents; Agent Hangar lets you pick packs per project or per 
 | `developer` | read, write, edit, bash, todo | Makes them pass, only in the task's `files`; answers review findings |
 | `reviewer` | read, grep, glob, list | Checks the change, the tests and the red run; returns a verdict |
 
-Language packs add roles named `<pack>-<role>` (e.g. `typescript-developer`) and declare them in their
-`bundle.json` under `"hangar"`. Each language role loads its pack's conventions skill (`skills:` in its agent
-file). Roles with `bash` search through it: a Claude Code subagent with Bash gets no Grep or Glob tool, so only
-the read-only roles list them.
+Language packs (`crew-<name>`) add roles named `<name>-<role>` (e.g. `typescript-developer` in
+`crew-typescript`) and declare them in their `bundle.json` under `"hangar"`. Each language role loads its pack's
+conventions skill (`skills:` in its agent file). Roles with `bash` search through it: a Claude Code subagent with
+Bash gets no Grep or Glob tool, so only the read-only roles list them.
 
 ## Install
 
@@ -76,13 +76,13 @@ npx agentic-bundle install all --source packs/crew-core --dir ~/code/my-project
 npx agentic-bundle install claude opencode --source packs/crew-core --scope user
 
 # a language pack goes next to crew-core (each pack has its own managed block)
-npx agentic-bundle install all --source packs/typescript --dir ~/code/my-project
+npx agentic-bundle install all --source packs/crew-typescript --dir ~/code/my-project
 
 # undo
 npx agentic-bundle uninstall all --source packs/crew-core --dir ~/code/my-project
 ```
 
-A plan uses a language pack's roles by listing it in `packs` (`["crew-core", "typescript"]`) and naming its
+A plan uses a language pack's roles by listing it in `packs` (`["crew-core", "crew-typescript"]`) and naming its
 roles as a task's `owner`, `tester` or `reviewer`. `hangar.mjs check <plan>` verifies those roles from the packs
 installed in the project (agentic-bundle's records in `.agentic-bundle/`); `--pack <path to the pack>` checks
 against a pack's source instead.
