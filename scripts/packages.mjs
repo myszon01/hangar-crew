@@ -1,8 +1,9 @@
 #!/usr/bin/env node
-// The npm packages a release publishes: one per pack (packs/<pack>/bundle.json) per target in its
-// "targets", named the way `agentic-bundle build <target> --npm` names them.
+// The npm packages a release publishes, for each pack (packs/<pack>/bundle.json): its source package
+// (`@<scope>/<pack>`, the pack folder itself, see scripts/source-package.mjs), and one rendered package per target
+// in its "targets", named the way `agentic-bundle build <target> --npm` names them.
 //
-//   node scripts/packages.mjs            JSON list for the Release matrix: ["crew-core:claude", ...]
+//   node scripts/packages.mjs            JSON list for the Release matrix: ["crew-core:source", "crew-core:claude", ...]
 //   node scripts/packages.mjs --names    one npm package name per line
 //
 // The root package (@myszon01/hangar-crew) is private and never published.
@@ -14,10 +15,11 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { loadBundle } from '@myszon01/agentic-bundle/lib/bundle.js';
 import { npmName } from '@myszon01/agentic-bundle/lib/npm.js';
 import { resolveTargets } from '@myszon01/agentic-bundle/lib/targets/index.js';
+import { sourceManifest } from './source-package.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-/** [{ id: "crew-core:claude", pack, target, name, version }] for every pack × target. */
+/** [{ id: "crew-core:source" | "crew-core:claude", pack, target, name, version }]: every pack's source, then × target. */
 export async function packages() {
   const dir = path.join(root, 'packs');
   const packs = readdirSync(dir, { withFileTypes: true })
@@ -27,6 +29,8 @@ export async function packages() {
   const list = [];
   for (const pack of packs) {
     const bundle = await loadBundle(path.join(dir, pack));
+    const source = sourceManifest(pack);
+    list.push({ id: `${pack}:source`, pack, target: 'source', name: source.name, version: source.version });
     for (const target of resolveTargets([], bundle)) {
       list.push({ id: `${pack}:${target.id}`, pack, target: target.id, name: npmName(bundle, target), version: bundle.version });
     }

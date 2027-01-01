@@ -201,9 +201,16 @@ A pack is a folder in `packs/` in the [agentic-bundle harness format](https://gi
 
 ## Releasing
 
-A release publishes one npm package per pack per agent, built with `agentic-bundle build <target> --npm`:
-`@myszon01/<pack>-<target>`, e.g. `@myszon01/crew-core-claude` (`node scripts/packages.mjs --names` lists them
-all). The root package (`@myszon01/hangar-crew`) is private and never published. All packs share one version:
+A release publishes, for every pack:
+
+- its **source package**, `@myszon01/<pack>` (e.g. `@myszon01/crew-core`): the pack folder itself plus a
+  generated `package.json` (`scripts/source-package.mjs`; no scripts or dependencies, the `hangar-pack`
+  keyword, the version from `bundle.json`). Agent Hangar pins these by version and sha512 and renders them per
+  session;
+- one **rendered package per agent**, built with `agentic-bundle build <target> --npm`:
+  `@myszon01/<pack>-<target>`, e.g. `@myszon01/crew-core-claude`, for using a pack without Hangar.
+
+`node scripts/packages.mjs --names` lists them all. The root package (`@myszon01/hangar-crew`) is private and never published. All packs share one version:
 the tag, `package.json` and every `packs/*/bundle.json` must match.
 
 ```bash
