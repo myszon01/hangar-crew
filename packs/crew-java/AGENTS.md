@@ -1,8 +1,8 @@
 # Hangar Crew: Java
 
-This project also uses the Hangar Crew **java** pack, on top of crew-core. For Java tasks a plan can name
+This project also uses the Hangar Crew **crew-java** pack, on top of crew-core. For Java tasks a plan can name
 `java-developer` as the owner, `java-tester` as the tester and `java-reviewer` as the reviewer (with
-`"packs": ["crew-core", "java"]`). They follow crew-core's rules and add the project conventions in the
+`"packs": ["crew-core", "crew-java"]`). They follow crew-core's rules and add the project conventions in the
 `java-conventions` skill.
 
 - Use the project's own build tool and its wrapper (`./mvnw`, `./gradlew`), Java version, test framework and

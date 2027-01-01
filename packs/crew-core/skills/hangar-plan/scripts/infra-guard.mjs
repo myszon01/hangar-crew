@@ -149,9 +149,9 @@ function words(command) {
   return out;
 }
 
-/** A plan that changes Terraform code: it uses the terraform pack, or a task writes Terraform files. */
+/** A plan that changes Terraform code: it uses the crew-terraform pack, or a task writes Terraform files. */
 const INFRA_FILE = /\.(?:tf|tofu)$|\.(?:tftest|tofutest)\.hcl$|\.(?:tf|tofu|tftest)\.json$/i;
-export const isInfraPlan = (plan) => (plan.packs ?? []).includes('terraform')
+export const isInfraPlan = (plan) => (plan.packs ?? []).includes('crew-terraform')
   || (plan.tasks ?? []).some((t) => [...(t.files ?? []), ...(t.testFiles ?? [])].some((f) => typeof f === 'string' && INFRA_FILE.test(f)));
 
 const SCAN_LIMIT = 1000000;

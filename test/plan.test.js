@@ -34,7 +34,7 @@ test('the complete example in the spec is a valid plan', () => {
   const inner = /^````markdown\n([\s\S]*?)\n````$/m.exec(example)[1];
   const block = extractBlock(inner, 'hangar-plan');
   assert.equal(block.error, undefined);
-  const { errors, warnings } = checkPlan(block.value, { packs: [{ name: 'typescript', roles: [{ name: 'typescript-developer', fills: 'owner', languages: ['typescript'] }] }] });
+  const { errors, warnings } = checkPlan(block.value, { packs: [{ name: 'crew-typescript', roles: [{ name: 'typescript-developer', fills: 'owner', languages: ['typescript'] }] }] });
   assert.deepEqual({ errors, warnings }, { errors: [], warnings: [] });
 });
 
@@ -102,13 +102,13 @@ test('roles: known, filling the right slot, plan tasks owned by the planner', ()
   has(errorsOf((p) => { p.tasks[0].owner = 'wizard'; }, demoPlan()), /no role "wizard"/);
   has(errorsOf((p) => { p.tasks.push({ id: 'T3', title: 'Later', kind: 'plan', owner: 'developer', plan: 'l.md' }); }, demoPlan()), /fills "owner", not "planner"/);
   // A role of a pack that was not given is a warning, not an error; with the manifest it is checked.
-  const ts = demoPlan({ packs: ['crew-core', 'typescript'] });
+  const ts = demoPlan({ packs: ['crew-core', 'crew-typescript'] });
   ts.tasks[0].owner = 'typescript-developer';
   assert.deepEqual(checkPlan(ts).errors, []);
-  assert.match(checkPlan(ts).warnings[0], /pack "typescript" was not given/);
-  assert.deepEqual(checkPlan(ts, { packs: [{ name: 'typescript', roles: [{ name: 'typescript-developer', fills: 'owner' }] }] }), { errors: [], warnings: [] });
-  has(checkPlan(ts, { packs: [{ name: 'typescript', roles: [] }] }).errors, /no role "typescript-developer"/);
-  has(errorsOf((p) => { p.packs = ['typescript']; }, demoPlan()), /must include "crew-core"/);
+  assert.match(checkPlan(ts).warnings[0], /pack "crew-typescript" was not given/);
+  assert.deepEqual(checkPlan(ts, { packs: [{ name: 'crew-typescript', roles: [{ name: 'typescript-developer', fills: 'owner' }] }] }), { errors: [], warnings: [] });
+  has(checkPlan(ts, { packs: [{ name: 'crew-typescript', roles: [] }] }).errors, /no role "typescript-developer"/);
+  has(errorsOf((p) => { p.packs = ['crew-typescript']; }, demoPlan()), /must include "crew-core"/);
 });
 
 test('paths: relative, "/" separators, no "./" and no ".."', () => {
@@ -176,15 +176,15 @@ test('the checker warns about a write-set path that .gitignore hides', () => {
 test('check verifies installed pack roles from agentic-bundle\'s records; --pack overrides them', async () => {
   const { installedPacks } = await import('../packs/crew-core/skills/hangar-plan/scripts/plan.mjs');
   const { dir, write } = repo();
-  const shipped = readFileSync(new URL('../packs/typescript/skills/typescript-conventions/hangar-pack.json', import.meta.url), 'utf8');
+  const shipped = readFileSync(new URL('../packs/crew-typescript/skills/typescript-conventions/hangar-pack.json', import.meta.url), 'utf8');
   write('.claude/skills/typescript-conventions/hangar-pack.json', shipped);
-  write('.agentic-bundle/typescript.claude.json', JSON.stringify({ bundle: 'typescript', target: 'claude', files: ['.claude/skills/typescript-conventions/SKILL.md', '.claude/skills/typescript-conventions/hangar-pack.json'] }));
+  write('.agentic-bundle/crew-typescript.claude.json', JSON.stringify({ bundle: 'crew-typescript', target: 'claude', files: ['.claude/skills/typescript-conventions/SKILL.md', '.claude/skills/typescript-conventions/hangar-pack.json'] }));
   // Records that point outside the project or at unlisted files are ignored.
   write('.agentic-bundle/evil.claude.json', JSON.stringify({ files: ['../x/hangar-pack.json', '/etc/hangar-pack.json'] }));
   write('stray/hangar-pack.json', JSON.stringify({ name: 'stray', roles: [] }));
-  assert.deepEqual(installedPacks(dir).map((p) => p.name), ['typescript']);
+  assert.deepEqual(installedPacks(dir).map((p) => p.name), ['crew-typescript']);
 
-  const plan = demoPlan({ packs: ['crew-core', 'typescript'] });
+  const plan = demoPlan({ packs: ['crew-core', 'crew-typescript'] });
   plan.tasks = [{ ...plan.tasks[0], owner: 'typescript-developer', tester: 'typescript-tester', reviewer: 'typescript-reviewer' }];
   write('.hangar/plans/greeting.md', planMarkdown(plan));
   let r = hangar(dir, 'check', '.hangar/plans/greeting.md');
@@ -196,7 +196,7 @@ test('check verifies installed pack roles from agentic-bundle\'s records; --pack
   assert.match(r.stderr, /"typescript-tester" fills "tester", not "reviewer"/);
 
   // --pack <dir> replaces the installed records: a pack without these roles makes them unknown.
-  write('other/bundle.json', JSON.stringify({ name: 'typescript', hangar: { requires: ['crew-core'], roles: [] } }));
+  write('other/bundle.json', JSON.stringify({ name: 'crew-typescript', hangar: { requires: ['crew-core'], roles: [] } }));
   plan.tasks[0].reviewer = 'typescript-reviewer';
   write('.hangar/plans/greeting.md', planMarkdown(plan));
   r = hangar(dir, 'check', '.hangar/plans/greeting.md', '--pack', path.join(dir, 'other'));
@@ -205,5 +205,5 @@ test('check verifies installed pack roles from agentic-bundle\'s records; --pack
   // Nothing installed: the roles are reported as not checked, never passed.
   rmSync(path.join(dir, '.agentic-bundle'), { recursive: true });
   r = hangar(dir, 'check', '.hangar/plans/greeting.md');
-  assert.match(r.stderr, /not checked: pack "typescript" was not given \(--pack <dir>\) and is not installed here/);
+  assert.match(r.stderr, /not checked: pack "crew-typescript" was not given \(--pack <dir>\) and is not installed here/);
 });
