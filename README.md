@@ -199,6 +199,19 @@ A pack is a folder in `packs/` in the [agentic-bundle harness format](https://gi
 `keywords`. `docs/plan-format.md` is the spec; the copy in
 `packs/crew-core/skills/hangar-plan/references/` must stay identical (a test checks it).
 
+In Agent Hangar a pack is loaded for one session, with extra rules (its architecture doc, section 9, has them in
+full). Those that change what you write:
+
+- **Names.** In OpenCode and pi, every skill, command and agent becomes `<pack>-<name>` (`crew-java-java-developer`,
+  `/crew-core-build`), because OpenCode merges a pack's agent or command into the person's own of the same name,
+  and in pi the first one loaded wins. Refer to roles by their role (`tester`, `reviewer`), not by a full name.
+  An agent may not be named like a built-in one (`build`, `plan`, `general`, `explore`, `general-purpose`, …).
+- **Tools only restrict.** An agent's `tools` is the only tool setting that counts. In OpenCode it becomes `deny`
+  for every other tool; the tools it lists follow the person's own permissions. A `permission` map of your own
+  (say `edit: {"*.md": deny}`) is not passed on, since agentic-bundle writes permissions from `tools` alone, and
+  `allowed-tools`, `permissionMode`, hooks and MCP servers are refused.
+- **OpenCode agents are subagents.** `mode: primary` or `all` is refused.
+
 ## Releasing
 
 A release publishes, for every pack:
