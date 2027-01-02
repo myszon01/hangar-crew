@@ -118,8 +118,8 @@ export async function findKey(base, { env = process.env, platform = process.plat
 /** Text from the proxy, for a label: one short plain line. */
 function plain(value, max) {
   if (typeof value !== 'string') return undefined;
-  // Control characters and bidirectional marks and overrides (Hangar strips them too).
-  const text = value.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]+/g, ' ').trim();
+  // Control characters, zero-width and format characters, and bidirectional marks and overrides (Hangar strips them too).
+  const text = value.replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]+/g, ' ').replace(/ {2,}/g, ' ').trim();
   if (text === '') return undefined;
   return [...text].length > max ? `${[...text].slice(0, max - 1).join('')}…` : text;
 }

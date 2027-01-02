@@ -90,13 +90,13 @@ test('Windows PowerShell never runs an account as code', { skip: process.platfor
 });
 
 test('/key/info becomes one account: spend, budget and its reset, rate limits; never the key', async () => {
-  const proxy = await mockProxy({ '/key/info': json({ key: 'hashed', info: { key_alias: 'team-a\u202e', key_name: 'sk-...wxyz', spend: 45.5, max_budget: 50, budget_reset_at: inHours(24), rpm_limit: 60, tpm_limit: 100000, models: [] } }) });
+  const proxy = await mockProxy({ '/key/info': json({ key: 'hashed', info: { key_alias: 'te\u200bam-a\u202e\ufeff', key_name: 'sk-...wxyz', spend: 45.5, max_budget: 50, budget_reset_at: inHours(24), rpm_limit: 60, tpm_limit: 100000, models: [] } }) });
   try {
     const answer = await report({ env: { LITELLM_PROXY_URL: proxy.url, LITELLM_API_KEY: KEY }, lookup: noKeychain });
     assert.equal(answer.protocol, 'usage-provider/1');
     assert.equal(answer.accounts.length, 1);
     const [a] = answer.accounts;
-    assert.equal(a.label, 'team-a');
+    assert.equal(a.label, 'te am-a', 'control, format and bidi characters stripped');
     assert.equal(a.spend.usd, 45.5);
     assert.equal(a.spend.budgetUsd, 50);
     assert.ok(a.spend.resetsAt > Date.now() / 1000 + 23 * 3600);

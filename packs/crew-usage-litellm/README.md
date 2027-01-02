@@ -8,12 +8,13 @@ spend cap.
 
 It is read-only: every few minutes it asks the proxy `GET /key/info` about the key it is given, and nothing else.
 
-## Use a virtual key, never the master key
+## Use a dedicated read-only virtual key, never the master key
 
-The LiteLLM master key can do everything on the proxy. Don't give it to this extension. Ask your proxy's admin
-for a **virtual key** that can only read its own information, e.g. one generated with
-`"permissions": {"get_spend_routes": true}` or the `read_only` role, or use the key you already route your own
-traffic through. The card then shows that key's spend and budget.
+The LiteLLM master key can do everything on the proxy. Don't give it to this extension, and don't give it a key
+you send model traffic with either. Create (or ask your proxy's admin for) a **dedicated virtual key** for this
+extension that can only read its own information, e.g. one generated with
+`"permissions": {"get_spend_routes": true}` or the `read_only` role. The card then shows that key's spend and
+budget.
 
 ## Set it up
 
