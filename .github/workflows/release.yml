@@ -30,6 +30,17 @@ jobs:
       list: ${{ steps.list.outputs.list }}
     steps:
       - uses: actions/checkout@v6
+        with:
+          # The whole history, so the tag's commit can be checked against main.
+          fetch-depth: 0
+      - name: A tag must point at a commit on main
+        if: github.ref_type == 'tag'
+        run: |
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD; then
+            echo "::error::$GITHUB_REF_NAME points at $GITHUB_SHA, which isn't on main. Merge the version pull request first, then tag main (delete this tag: git push origin :refs/tags/$GITHUB_REF_NAME)."
+            exit 1
+          fi
       - uses: actions/setup-node@v6
         with:
           node-version-file: .nvmrc

@@ -226,6 +226,18 @@ A release publishes, for every pack:
   usage-only pack (`crew-usage-litellm`: usage providers, no agents, commands or skills) has none, only its
   source package.
 
+**Release steps** (in this order; Hangar Crew is released before Agent Hangar, which pins each pack's source
+package by the sha512 of its published tarball):
+
+1. Merge the version pull request into `main` (not needed for `v0.1.0`: everything is at 0.1.0 already).
+2. Only then create the tag, **on `main`**, from a fresh pull: `git switch main && git pull && git tag v0.1.0 &&
+   git push origin v0.1.0`. Never tag a pull request's branch, or tag before the merge.
+3. The Release workflow checks that the tag's commit is on `main` and that the tag, `package.json` and every
+   `bundle.json` have the same version, then stages every package on npm.
+4. Approve them with 2FA: `npm run approve`. Agent Hangar's pins are filled in once they are live.
+5. A wrong tag: delete it (`git push origin :refs/tags/v0.1.0`, then `git tag -d v0.1.0`) and tag again.
+   **Deleting a GitHub release does not delete its tag**, and a tag that stays can start the workflow again.
+
 `node scripts/packages.mjs --names` lists them all. The root package (`@myszon01/hangar-crew`) is private and never published. All packs share one version:
 the tag, `package.json` and every `packs/*/bundle.json` must match.
 
