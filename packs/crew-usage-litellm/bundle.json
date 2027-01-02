@@ -1,0 +1,37 @@
+{
+  "name": "crew-usage-litellm",
+  "version": "0.1.0",
+  "description": "Hangar Crew usage extension: a LiteLLM proxy virtual key's spend, budget and rate limits in Agent Hangar's Account usage (usage-provider/1). Read-only; the key stays in your OS keychain.",
+  "author": {
+    "name": "myszon01"
+  },
+  "license": "MIT",
+  "repository": "https://github.com/myszon01/hangar-crew",
+  "keywords": [
+    "hangar-pack",
+    "hangar-crew",
+    "litellm",
+    "usage",
+    "usage-provider"
+  ],
+  "npm": {
+    "scope": "@myszon01"
+  },
+  "hangar": {
+    "requires": [],
+    "usageProviders": [
+      {
+        "id": "litellm",
+        "label": "LiteLLM",
+        "command": [
+          "usage/litellm.mjs"
+        ],
+        "intervalSeconds": 300,
+        "env": [
+          "LITELLM_PROXY_URL",
+          "LITELLM_API_KEY"
+        ]
+      }
+    ]
+  }
+}

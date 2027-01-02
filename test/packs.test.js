@@ -7,15 +7,27 @@ import { fileURLToPath } from 'node:url';
 import { loadBundle, validateBundle } from '@myszon01/agentic-bundle/lib/bundle.js';
 import { checkPlan, readPack, rolePrefix } from '../packs/crew-core/skills/hangar-plan/scripts/plan.mjs';
 import { demoPlan } from './helpers.js';
+import { isUsageOnly } from '../scripts/source-package.mjs';
 
 const root = fileURLToPath(new URL('../packs/', import.meta.url));
-const packs = readdirSync(root).filter((d) => existsSync(path.join(root, d, 'bundle.json'))).sort();
+const allPacks = readdirSync(root).filter((d) => existsSync(path.join(root, d, 'bundle.json'))).sort();
+// The role packs; a usage-only pack (crew-usage-litellm) has its own tests in usage-litellm.test.js.
+const packs = allPacks.filter((p) => !isUsageOnly(p));
 const WRITE_TOOLS = ['write', 'edit', 'bash'];
 // Roles that must not change anything: their allowlist is enforced by the agent, not just their wording.
 const READ_ONLY = new Set(['planner', 'reviewer']);
 
-test('there are the crew-core, crew-typescript, crew-java and crew-terraform packs', () => {
+test('there are the crew-core, crew-typescript, crew-java and crew-terraform packs, and the usage-only crew-usage-litellm', () => {
   for (const p of ['crew-core', 'crew-typescript', 'crew-java', 'crew-terraform']) assert.ok(packs.includes(p), p);
+  assert.deepEqual(allPacks.filter((p) => !packs.includes(p)), ['crew-usage-litellm']);
+});
+
+test('crew-usage-litellm: valid for agentic-bundle, with nothing to render but its instructions warning', async () => {
+  const bundle = await loadBundle(path.join(root, 'crew-usage-litellm'));
+  const { errors, warnings } = validateBundle(bundle);
+  assert.deepEqual(errors, []);
+  assert.ok(warnings.every((w) => /AGENTS\.md/.test(w)), warnings.join('; '));
+  assert.deepEqual([bundle.skills.length, bundle.commands.length, bundle.agents.length], [0, 0, 0]);
 });
 
 for (const pack of packs) {
