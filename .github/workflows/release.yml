@@ -3,7 +3,12 @@ name: Release
 # Push a tag like v0.2.0 on main to release, for every pack, its source package and one npm package per target
 # (see README → Releasing).
 # Packages are *staged* on npm by default and go live once a maintainer approves them with 2FA
-# (`npm run approve`). Run manually for a dry run. The root package is private and never published.
+# (`npm run approve`). Run manually for a dry run; a real manual run is refused except on main. The root package
+# is private and never published.
+#
+# Two stages, as in agent-hangar: `prepare` and `pack` check, test and build with no npm credential and no
+# id-token, so install scripts and tests never run next to them; `publish` runs no `npm ci` and no package script,
+# and is the only job that holds the token (from the `npm` environment, README → Release steps) and id-token.
 
 on:
   push:
@@ -17,7 +22,6 @@ on:
 
 permissions:
   contents: read
-  id-token: write # npm trusted publishing (OIDC), if configured
 
 concurrency:
   group: release
@@ -30,19 +34,36 @@ jobs:
       list: ${{ steps.list.outputs.list }}
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          # The whole history, so the tag's commit can be checked against main.
+          fetch-depth: 0
+      - name: A real manual run must be on main
+        if: github.event_name == 'workflow_dispatch' && !inputs.dry-run && github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::A manual run that publishes must be on main, not $GITHUB_REF. Run it on main, or as a dry run."
+          exit 1
+      - name: A tag must point at a commit on main
+        if: github.ref_type == 'tag'
+        run: |
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD; then
+            echo "::error::$GITHUB_REF_NAME points at $GITHUB_SHA, which isn't on main. Merge the version pull request first, then tag main (delete this tag: git push origin :refs/tags/$GITHUB_REF_NAME)."
+            exit 1
+          fi
       - uses: actions/setup-node@v6
         with:
           node-version-file: .nvmrc
       - run: npm ci
       - run: npm test
       - run: npm run validate
+      # On every run, a manual one too; only the tag comparison needs a tag.
       - name: Tag, package.json and every pack's bundle.json version must match
-        if: github.ref_type == 'tag'
         run: |
           pkg=$(node -p "require('./package.json').version")
-          echo "tag=$GITHUB_REF_NAME package.json=$pkg"
+          echo "ref=$GITHUB_REF_NAME package.json=$pkg"
           status=0
-          if [ "$GITHUB_REF_NAME" != "v$pkg" ]; then
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$pkg" ]; then
             echo "::error::tag $GITHUB_REF_NAME does not match package.json version $pkg (expected v$pkg)"
             status=1
           fi
@@ -56,13 +77,13 @@ jobs:
           done
           exit $status
       - name: Every pack's source package is at the same version
-        if: github.ref_type == 'tag'
         run: node scripts/source-package.mjs --check
       - id: list
         run: echo "list=$(node scripts/packages.mjs)" >> "$GITHUB_OUTPUT"
 
-  publish:
-    name: ${{ matrix.package }}
+  # Builds and packs each package with no credential; the tarballs go to `publish` as artifacts.
+  pack:
+    name: pack ${{ matrix.package }}
     needs: prepare
     runs-on: ubuntu-latest
     strategy:
@@ -71,10 +92,11 @@ jobs:
         package: ${{ fromJSON(needs.prepare.outputs.list) }}
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v6
         with:
           node-version-file: .nvmrc
-          registry-url: https://registry.npmjs.org
       - run: npm ci
       - id: pack
         env:
@@ -88,8 +110,40 @@ jobs:
           name: ${{ steps.pack.outputs.artifact }}
           path: artifacts/*.tgz
           if-no-files-found: error
+
+  # No npm ci, no package script: it only downloads a tarball and hands it to npm.
+  publish:
+    name: ${{ matrix.package }}
+    needs: [prepare, pack]
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write # npm trusted publishing (OIDC), once configured
+    strategy:
+      fail-fast: false
+      matrix:
+        package: ${{ fromJSON(needs.prepare.outputs.list) }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          registry-url: https://registry.npmjs.org
+      - id: name
+        env:
+          PACKAGE: ${{ matrix.package }}
+        run: |
+          echo "artifact=$(echo "$PACKAGE" | tr : -)" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v6
+        with:
+          name: ${{ steps.name.outputs.artifact }}
+          path: artifacts
       - name: npm with staged publishing
-        run: npm install -g npm@12
+        # An exact version: this job holds the token.
+        run: npm install -g npm@12.2.3 --ignore-scripts
       - name: Stage on npm (or publish, if NPM_PUBLISH_MODE=publish)
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

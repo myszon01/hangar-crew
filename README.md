@@ -226,6 +226,31 @@ A release publishes, for every pack:
   usage-only pack (`crew-usage-litellm`: usage providers, no agents, commands or skills) has none, only its
   source package.
 
+**One-time setup** (before the first release):
+
+1. Turn on 2FA for your npm account. Create a granular npm access token with read/write access to the
+   `@myszon01` scope that may publish new packages under it; it does not need to bypass 2FA, because staged
+   packages are approved by hand.
+2. In this repository's *Settings → Environments*, create the environment `npm`. Under deployment branches and
+   tags, allow the tag pattern `v*` and the branch `main`. Add the token to it as the secret `NPM_TOKEN`, and
+   delete any repository-level `NPM_TOKEN` (*Settings → Secrets and variables → Actions*), so only the publish
+   jobs, on a release tag or `main`, can read it. (Until it's moved, a repository secret still works.)
+3. On your machine: `npm install -g npm@12.2.3 && npm login` (staged publishing and `npm run approve` need npm 12).
+
+**Release steps** (in this order). Hangar Crew is released before Agent Hangar, whose own README continues from
+step 4:
+
+1. Merge the version pull request into `main` (not needed for `v0.1.0`: everything is at 0.1.0 already).
+2. Only then create the tag, **on `main`**, from a fresh pull: `git switch main && git pull && git tag v0.1.0 &&
+   git push origin v0.1.0`. Never tag a pull request's branch, or tag before the merge. The Release workflow
+   checks that the tag's commit is on `main` and that the tag, `package.json` and every `bundle.json` have the
+   same version, then stages every package on npm.
+3. Approve them with 2FA: `npm run approve`, and check that they are live on npm.
+4. In Agent Hangar: a pull request fills in its `src/packs/pins.ts` with each pack's published version and sha512
+   (never by hand on its `main`); then its version pull request, its tag on `main`, and its approval.
+5. A wrong tag: delete it (`git push origin :refs/tags/v0.1.0`, then `git tag -d v0.1.0`) and tag again.
+   **Deleting a GitHub release does not delete its tag**, and a tag that stays can start the workflow again.
+
 `node scripts/packages.mjs --names` lists them all. The root package (`@myszon01/hangar-crew`) is private and never published. All packs share one version:
 the tag, `package.json` and every `packs/*/bundle.json` must match.
 
@@ -248,7 +273,6 @@ also kept as a workflow artifact) and **stages** it on npm with `npm stage publi
 private until you approve them with 2FA:
 
 ```bash
-npm install -g npm@12 && npm login
 npm run approve                  # or: npm run approve -- --dry-run, npm run approve -- 0.2.0
 ```
 
@@ -256,14 +280,10 @@ Versions that are already published or staged are skipped, so re-running a relea
 Release → Run workflow* does a dry run: it builds and packs everything but publishes nothing. The workflow's
 summary lists every package.
 
-**One-time npm setup:**
-1. Add a granular npm access token as the repository secret `NPM_TOKEN` (*Settings → Secrets and variables →
-   Actions*). It needs read/write access to the `@myszon01` scope and must be allowed to publish new packages
-   under it; it does not need to bypass 2FA, because staged packages are approved by hand.
-2. After the first release, when the packages exist: configure npm **Trusted Publishing** for each one (on
-   npmjs.com, *Settings → Trusted Publisher → GitHub Actions*, this repository and `release.yml`), then set the
-   repository variable `NPM_PUBLISH_MODE` to `publish` to publish directly without a token, and delete the
-   `NPM_TOKEN` secret. Leave the variable unset to keep staging and approving with 2FA.
+After the first release, when the packages exist, you can configure npm **Trusted Publishing** for each one (on
+npmjs.com, *Settings → Trusted Publisher → GitHub Actions*, this repository, `release.yml` and the environment
+`npm`), then set the repository variable `NPM_PUBLISH_MODE` to `publish` to publish directly without a token, and
+delete the `NPM_TOKEN` secret. Leave the variable unset to keep staging and approving with 2FA.
 
 ## License
 
