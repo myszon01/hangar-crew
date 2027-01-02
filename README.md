@@ -12,6 +12,7 @@ own in any of those agents; Agent Hangar lets you pick packs per project or per 
 | [`crew-typescript`](packs/crew-typescript) | 0.1.0 (unreleased) | `typescript-developer`, `typescript-tester`, `typescript-reviewer` roles; the `typescript-conventions` skill. Needs crew-core |
 | [`crew-java`](packs/crew-java) | 0.1.0 (unreleased) | `java-developer`, `java-tester`, `java-reviewer` roles; the `java-conventions` skill (Maven and Gradle). Needs crew-core |
 | [`crew-terraform`](packs/crew-terraform) | 0.1.0 (unreleased) | `terraform-developer`, `terraform-tester`, `terraform-reviewer` roles; the `terraform-conventions` skill (`terraform test`, mocked providers, plan only, never real infrastructure). Needs crew-core |
+| [`crew-usage-litellm`](packs/crew-usage-litellm) | 0.1.0 (unreleased) | For Agent Hangar only: a usage extension (`usage-provider/1`) that shows a LiteLLM proxy virtual key's spend, budget and rate limits in Hangar's Account usage. Read-only; off until you turn it on; the key stays in your OS keychain. No roles, so there's nothing to install into an agent |
 | `python`, `go` | planned | |
 | research, writing, data, ops, personal knowledge | later | non-coding packs |
 
@@ -221,7 +222,9 @@ A release publishes, for every pack:
   keyword, the version from `bundle.json`). Agent Hangar pins these by version and sha512 and renders them per
   session;
 - one **rendered package per agent**, built with `agentic-bundle build <target> --npm`:
-  `@myszon01/<pack>-<target>`, e.g. `@myszon01/crew-core-claude`, for using a pack without Hangar.
+  `@myszon01/<pack>-<target>`, e.g. `@myszon01/crew-core-claude`, for using a pack without Hangar. A
+  usage-only pack (`crew-usage-litellm`: usage providers, no agents, commands or skills) has none, only its
+  source package.
 
 `node scripts/packages.mjs --names` lists them all. The root package (`@myszon01/hangar-crew`) is private and never published. All packs share one version:
 the tag, `package.json` and every `packs/*/bundle.json` must match.

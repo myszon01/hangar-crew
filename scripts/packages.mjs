@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // The npm packages a release publishes, for each pack (packs/<pack>/bundle.json): its source package
 // (`@<scope>/<pack>`, the pack folder itself, see scripts/source-package.mjs), and one rendered package per target
-// in its "targets", named the way `agentic-bundle build <target> --npm` names them.
+// in its "targets", named the way `agentic-bundle build <target> --npm` names them. A usage-only pack has nothing
+// to render, so only its source package is released.
 //
 //   node scripts/packages.mjs            JSON list for the Release matrix: ["crew-core:source", "crew-core:claude", ...]
 //   node scripts/packages.mjs --names    one npm package name per line
@@ -15,7 +16,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { loadBundle } from '@myszon01/agentic-bundle/lib/bundle.js';
 import { npmName } from '@myszon01/agentic-bundle/lib/npm.js';
 import { resolveTargets } from '@myszon01/agentic-bundle/lib/targets/index.js';
-import { sourceManifest } from './source-package.mjs';
+import { isUsageOnly, sourceManifest } from './source-package.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -31,6 +32,7 @@ export async function packages() {
     const bundle = await loadBundle(path.join(dir, pack));
     const source = sourceManifest(pack);
     list.push({ id: `${pack}:source`, pack, target: 'source', name: source.name, version: source.version });
+    if (isUsageOnly(pack)) continue;
     for (const target of resolveTargets([], bundle)) {
       list.push({ id: `${pack}:${target.id}`, pack, target: target.id, name: npmName(bundle, target), version: bundle.version });
     }

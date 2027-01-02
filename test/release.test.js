@@ -26,6 +26,11 @@ test('release packages: one rendered package per pack per target, scoped, at the
   }
 });
 
+test('a usage-only pack is released as its source package only: there is nothing to render for an agent', async () => {
+  const list = await packages();
+  assert.deepEqual(list.filter((p) => p.pack === 'crew-usage-litellm').map((p) => p.id), ['crew-usage-litellm:source']);
+});
+
 test('every pack has a source package @<scope>/<pack> at the root version, listed first for the release', async () => {
   const list = await packages();
   for (const pack of packNames()) {

@@ -24,6 +24,18 @@ export function packNames() {
     .sort();
 }
 
+/**
+ * A usage-only pack (crew-usage-litellm): it adds only usage providers for Agent Hangar (`hangar.usageProviders`,
+ * scripts under usage/), and no agents, commands or skills, so there is nothing to render for an agent. It is
+ * released as its source package only, and the role checks skip it.
+ */
+export function isUsageOnly(pack) {
+  const dir = path.join(packsDir, pack);
+  const bundle = JSON.parse(readFileSync(path.join(dir, 'bundle.json'), 'utf8'));
+  const providers = bundle.hangar?.usageProviders;
+  return Array.isArray(providers) && providers.length > 0 && ['agents', 'commands', 'skills'].every((d) => !existsSync(path.join(dir, d)));
+}
+
 /** The package.json of a pack's source package, from its bundle.json. */
 export function sourceManifest(pack) {
   const dir = path.join(packsDir, pack);
