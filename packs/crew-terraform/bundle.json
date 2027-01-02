@@ -1,6 +1,6 @@
 {
   "name": "crew-terraform",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Hangar Crew Terraform pack: Terraform developer, tester and reviewer roles for the crew-core build loop, and the offline, plan-only conventions they follow.",
   "author": {
     "name": "myszon01"

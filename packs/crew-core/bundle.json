@@ -1,6 +1,6 @@
 {
   "name": "crew-core",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Hangar Crew core pack: planner, tester, developer and reviewer roles, and the /plan and /build commands for a red → green → review loop.",
   "author": {
     "name": "myszon01"

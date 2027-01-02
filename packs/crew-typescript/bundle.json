@@ -1,6 +1,6 @@
 {
   "name": "crew-typescript",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Hangar Crew TypeScript pack: TypeScript and JavaScript developer, tester and reviewer roles for the crew-core build loop, and the project conventions they follow.",
   "author": {
     "name": "myszon01"

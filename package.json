@@ -1,6 +1,6 @@
 {
   "name": "@myszon01/hangar-crew",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Hangar Crew: role and prompt packs (planner, tester, developer, reviewer, /plan, /build) for Claude Code, Codex, OpenCode and pi.",
   "repository": {

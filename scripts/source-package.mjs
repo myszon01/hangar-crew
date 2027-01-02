@@ -6,8 +6,9 @@
 //   node scripts/source-package.mjs <pack> <out-dir>   build the package folder (then `npm pack <out-dir>`)
 //   node scripts/source-package.mjs --check            build every pack's into a temporary folder and check it
 //
-// The package holds only the pack folder and a generated package.json: `files` lists the folder's own entries,
-// there are no scripts or dependencies, and its version is bundle.json's.
+// The package holds the pack folder, a generated package.json, the repository's LICENSE and a README (the pack's
+// own README.md, or one generated from bundle.json): `files` lists them, there are no scripts or dependencies,
+// and its version is bundle.json's.
 
 import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -36,6 +37,44 @@ export function isUsageOnly(pack) {
   return Array.isArray(providers) && providers.length > 0 && ['agents', 'commands', 'skills'].every((d) => !existsSync(path.join(dir, d)));
 }
 
+/** The pack's contents by kind (agents, commands, skills), as names without extensions. */
+function contents(dir) {
+  const names = (sub) => (existsSync(path.join(dir, sub)) ? readdirSync(path.join(dir, sub)).filter((f) => !f.startsWith('.')).map((f) => f.replace(/\.md$/, '')).sort() : []);
+  return { agents: names('agents'), commands: names('commands'), skills: names('skills') };
+}
+
+/** The README of a pack's source package when the pack folder has none: what it is, what it holds, how to use it. */
+export function sourceReadme(pack) {
+  const dir = path.join(packsDir, pack);
+  const bundle = JSON.parse(readFileSync(path.join(dir, 'bundle.json'), 'utf8'));
+  const name = `${bundle.npm.scope}/${pack}`;
+  const have = contents(dir);
+  const requires = bundle.hangar?.requires ?? [];
+  const lines = [
+    `# ${name}`,
+    '',
+    bundle.description,
+    '',
+    `This is the pack's **source package**: the \`packs/${pack}\` folder of [Hangar Crew](https://github.com/myszon01/hangar-crew), as it is`,
+    'in the repository. [Agent Hangar](https://github.com/myszon01/agent-hangar) pins it by version and sha512 and adds it to one',
+    'session at a time, so you install nothing yourself. To use the pack in an agent without Hangar, install its rendered',
+    `package for that agent instead; Hangar Crew's README lists them (Install).`,
+    '',
+    '## Contents',
+    '',
+    ...(have.agents.length > 0 ? [`- Agents: ${have.agents.join(', ')}`] : []),
+    ...(have.commands.length > 0 ? [`- Commands: ${have.commands.map((c) => `/${c}`).join(', ')}`] : []),
+    ...(have.skills.length > 0 ? [`- Skills: ${have.skills.join(', ')}`] : []),
+    ...(requires.length > 0 ? [`- Requires: ${requires.map((r) => `${bundle.npm.scope}/${r}`).join(', ')}`] : []),
+    '',
+    '## License',
+    '',
+    `${bundle.license}. See LICENSE.`,
+    '',
+  ];
+  return lines.join('\n');
+}
+
 /** The package.json of a pack's source package, from its bundle.json. */
 export function sourceManifest(pack) {
   const dir = path.join(packsDir, pack);
@@ -44,7 +83,7 @@ export function sourceManifest(pack) {
   if (typeof scope !== 'string' || !scope.startsWith('@')) throw new Error(`packs/${pack}/bundle.json: npm.scope must be an @scope`);
   if (bundle.name !== pack) throw new Error(`packs/${pack}/bundle.json: name ${bundle.name} is not the folder name`);
   const keywords = [...new Set(['hangar-pack', ...(bundle.keywords ?? [])])];
-  const files = readdirSync(dir).filter((f) => !f.startsWith('.')).sort();
+  const files = [...new Set([...readdirSync(dir).filter((f) => !f.startsWith('.')), 'LICENSE', 'README.md'])].sort();
   const repository = typeof bundle.repository === 'string' ? { type: 'git', url: `git+${bundle.repository}.git`, directory: `packs/${pack}` } : bundle.repository;
   return {
     name: `${scope}/${pack}`,
@@ -65,6 +104,8 @@ export function buildSourcePackage(pack, out) {
   rmSync(out, { recursive: true, force: true });
   cpSync(path.join(packsDir, pack), out, { recursive: true, filter: (src) => !path.basename(src).startsWith('.') || src === path.join(packsDir, pack) });
   writeFileSync(path.join(out, 'package.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+  cpSync(path.join(root, 'LICENSE'), path.join(out, 'LICENSE'));
+  if (!existsSync(path.join(out, 'README.md'))) writeFileSync(path.join(out, 'README.md'), sourceReadme(pack));
   return manifest;
 }
 

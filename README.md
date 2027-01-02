@@ -8,11 +8,11 @@ own in any of those agents; Agent Hangar lets you pick packs per project or per 
 
 | pack | status | what's in it |
 |------|--------|--------------|
-| [`crew-core`](packs/crew-core) | 0.1.0 (unreleased) | `planner`, `tester`, `developer`, `reviewer` roles; `/plan` and `/build`; the `hangar-plan` skill |
-| [`crew-typescript`](packs/crew-typescript) | 0.1.0 (unreleased) | `typescript-developer`, `typescript-tester`, `typescript-reviewer` roles; the `typescript-conventions` skill. Needs crew-core |
-| [`crew-java`](packs/crew-java) | 0.1.0 (unreleased) | `java-developer`, `java-tester`, `java-reviewer` roles; the `java-conventions` skill (Maven and Gradle). Needs crew-core |
-| [`crew-terraform`](packs/crew-terraform) | 0.1.0 (unreleased) | `terraform-developer`, `terraform-tester`, `terraform-reviewer` roles; the `terraform-conventions` skill (`terraform test`, mocked providers, plan only, never real infrastructure). Needs crew-core |
-| [`crew-usage-litellm`](packs/crew-usage-litellm) | 0.1.0 (unreleased) | For Agent Hangar only: a usage extension (`usage-provider/1`) that shows a LiteLLM proxy virtual key's spend, budget and rate limits in Hangar's Account usage. Read-only; off until you turn it on; the key stays in your OS keychain. No roles, so there's nothing to install into an agent |
+| [`crew-core`](packs/crew-core) | 0.1.1 | `planner`, `tester`, `developer`, `reviewer` roles; `/plan` and `/build`; the `hangar-plan` skill |
+| [`crew-typescript`](packs/crew-typescript) | 0.1.1 | `typescript-developer`, `typescript-tester`, `typescript-reviewer` roles; the `typescript-conventions` skill. Needs crew-core |
+| [`crew-java`](packs/crew-java) | 0.1.1 | `java-developer`, `java-tester`, `java-reviewer` roles; the `java-conventions` skill (Maven and Gradle). Needs crew-core |
+| [`crew-terraform`](packs/crew-terraform) | 0.1.1 | `terraform-developer`, `terraform-tester`, `terraform-reviewer` roles; the `terraform-conventions` skill (`terraform test`, mocked providers, plan only, never real infrastructure). Needs crew-core |
+| [`crew-usage-litellm`](packs/crew-usage-litellm) | 0.1.1 | For Agent Hangar only: a usage extension (`usage-provider/1`) that shows a LiteLLM proxy virtual key's spend, budget and rate limits in Hangar's Account usage. Read-only; off until you turn it on; the key stays in your OS keychain. No roles, so there's nothing to install into an agent |
 | `python`, `go` | planned | |
 | research, writing, data, ops, personal knowledge | later | non-coding packs |
 
@@ -219,7 +219,8 @@ A release publishes, for every pack:
 
 - its **source package**, `@myszon01/<pack>` (e.g. `@myszon01/crew-core`): the pack folder itself plus a
   generated `package.json` (`scripts/source-package.mjs`; no scripts or dependencies, the `hangar-pack`
-  keyword, the version from `bundle.json`). Agent Hangar pins these by version and sha512 and renders them per
+  keyword, the version from `bundle.json`, `repository.directory`), the LICENSE, and the pack's README (one is
+  generated from `bundle.json` when the pack has none). Agent Hangar pins these by version and sha512 and renders them per
   session;
 - one **rendered package per agent**, built with `agentic-bundle build <target> --npm`:
   `@myszon01/<pack>-<target>`, e.g. `@myszon01/crew-core-claude`, for using a pack without Hangar. A
@@ -228,29 +229,43 @@ A release publishes, for every pack:
 
 **One-time setup** (before the first release):
 
-1. Turn on 2FA for your npm account. Create a granular npm access token with read/write access to the
-   `@myszon01` scope that may publish new packages under it, and that may publish without a 2FA code (the
-   workflow publishes directly; with staging, below, it needn't).
-2. In this repository's *Settings → Environments*, create the environment `npm`. Under deployment branches and
-   tags, allow the tag pattern `v*` and the branch `main`. Add the token to it as the secret `NPM_TOKEN`, and
-   delete any repository-level `NPM_TOKEN` (*Settings → Secrets and variables → Actions*), so only the publish
-   jobs, on a release tag or `main`, can read it. (Until it's moved, a repository secret still works.)
+1. Turn on 2FA for your npm account. Create a granular access token with read and write access that can publish
+   new packages, and that may publish without a 2FA code (the workflow publishes directly; with staging, below,
+   it needn't). Choose **All packages**: names not yet on npm can't be selected, and that one token also covers
+   Agent Hangar's unscoped `agent-hangar`, so both repositories can use it. A token limited to the `@myszon01`
+   scope works here too, but not for Agent Hangar.
+2. Move the token into an environment that only the publish jobs can use. In this repository on GitHub:
+   1. *Settings → Environments → New environment*, name it `npm`, *Configure environment*.
+   2. *Deployment branches and tags*: choose **Selected branches and tags**, then *Add deployment branch or tag
+      rule* twice: **Tag** `v*`, and **Branch** `main`.
+   3. *Environment secrets → Add environment secret*: name `NPM_TOKEN`, the token as its value.
+   4. *Settings → Secrets and variables → Actions → Repository secrets*: delete `NPM_TOKEN` there, so only the
+      publish jobs, on a release tag or `main`, can read it. (Until it's moved, a repository secret still works.)
 3. Only for staging (below): on your machine, `npm install -g npm@12.2.3 && npm login` (`npm run approve` needs
    npm 12).
 
 **Release steps** (in this order). Hangar Crew is released before Agent Hangar, whose own README continues from
-step 4:
+its step 2 (the pins pull request):
 
-1. Merge the version pull request into `main` (not needed for `v0.1.0`: everything is at 0.1.0 already).
-2. Only then create the tag, **on `main`**, from a fresh pull: `git switch main && git pull && git tag v0.1.0 &&
-   git push origin v0.1.0`. Never tag a pull request's branch, or tag before the merge. The Release workflow
+1. Merge the version pull request into `main`.
+2. Only then create the tag, **on `main`**, from a fresh pull: `git switch main && git pull && git tag v0.1.1 &&
+   git push origin v0.1.1`. Never tag a pull request's branch, or tag before the merge. The Release workflow
    checks that the tag's commit is on `main` and that the tag, `package.json` and every `bundle.json` have the
    same version, then **publishes** every package on npm with the `npm` environment's token: pushing the tag is
    the approval.
-3. Check that they are live on npm (the workflow's summary lists every package).
+3. Check that they are live on npm (the workflow's summary lists every package): `npm view
+   @myszon01/<package>@<version> version` prints the version only once that exact version is published.
+   - **A package shows as staged** (the summary says staged, or `npm view` doesn't find it and npm's website
+     lists it under staged): the run staged instead of publishing, because `NPM_PUBLISH_MODE` is `stage`.
+     Approve them with `npm run approve` (setup step 3), or clear the variable and re-run the failed jobs.
+   - **A publish is stuck "processing"**: npm took the upload but doesn't serve that version yet (as crew-core
+     0.1.0 was, with only its `0.0.0-stage` placeholder live). Wait a few minutes and check with `npm view` again.
+     If it still isn't there, re-run that package's failed job once (*Actions → the run → Re-run failed jobs*);
+     packages already live are skipped. A version npm has taken can't be uploaded again, so if it never appears,
+     release the next patch version instead.
 4. In Agent Hangar: a pull request fills in its `src/packs/pins.ts` with each pack's published version and sha512
    (never by hand on its `main`); then its version pull request and its tag on `main`.
-5. A wrong tag: delete it (`git push origin :refs/tags/v0.1.0`, then `git tag -d v0.1.0`) and tag again.
+5. A wrong tag: delete it (`git push origin :refs/tags/v0.1.1`, then `git tag -d v0.1.1`) and tag again.
    **Deleting a GitHub release does not delete its tag**, and a tag that stays can start the workflow again.
 
 `node scripts/packages.mjs --names` lists them all. The root package (`@myszon01/hangar-crew`) is private and never published. All packs share one version:
@@ -267,8 +282,6 @@ git push -u origin release/v0.2.0          # open a PR, get it reviewed, merge i
 git switch main && git pull
 git tag v0.2.0 && git push origin v0.2.0
 ```
-
-The first release (`v0.1.0`) needs no version bump: tag the current `main`.
 
 The Release workflow runs the tests and `validate`, checks the versions, then packs every package (each is
 also kept as a workflow artifact) and **publishes** it on npm with `npm publish`. Versions that are already

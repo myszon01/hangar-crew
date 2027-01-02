@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -41,7 +41,7 @@ test('every pack has a source package @<scope>/<pack> at the root version, liste
   }
 });
 
-test('a packed source package holds only the pack folder and its package.json, with the hangar-pack keyword', () => {
+test('a packed source package holds the pack folder, its package.json, LICENSE and a README, with the hangar-pack keyword', () => {
   const tmp = mkdtempSync(path.join(tmpdir(), 'crew-source-test-'));
   try {
     for (const pack of packNames()) {
@@ -54,8 +54,14 @@ test('a packed source package holds only the pack folder and its package.json, w
       assert.equal(manifest.version, bundle.version, 'bundle.json version equals the package version');
       const out = execFileSync('npm', ['pack', dir, '--dry-run', '--json', '--ignore-scripts'], { encoding: 'utf8', shell: process.platform === 'win32' });
       const packed = JSON.parse(out)[0].files.map((f) => f.path).sort();
-      const expected = [...walk(fileURLToPath(new URL(`../packs/${pack}/`, import.meta.url))), 'package.json'].sort();
-      assert.deepEqual(packed, expected, `${pack}: the tarball is the pack folder`);
+      const expected = [...new Set([...walk(fileURLToPath(new URL(`../packs/${pack}/`, import.meta.url))), 'package.json', 'LICENSE', 'README.md'])].sort();
+      assert.deepEqual(packed, expected, `${pack}: the tarball is the pack folder, with LICENSE and a README`);
+      assert.equal(readFileSync(path.join(dir, 'LICENSE'), 'utf8'), readFileSync(new URL('../LICENSE', import.meta.url), 'utf8'));
+      const readme = readFileSync(path.join(dir, 'README.md'), 'utf8');
+      assert.match(readme, /^# \S/, `${pack}: README has a title`);
+      assert.ok(readme.includes(bundle.description) || existsSync(new URL(`../packs/${pack}/README.md`, import.meta.url)), `${pack}: README describes the pack`);
+      const repo = manifest.repository;
+      assert.equal(repo?.directory, `packs/${pack}`, `${pack}: repository.directory`);
     }
   } finally {
     rmSync(tmp, { recursive: true, force: true });

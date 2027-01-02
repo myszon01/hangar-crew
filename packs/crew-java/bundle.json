@@ -1,6 +1,6 @@
 {
   "name": "crew-java",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Hangar Crew Java pack: Java and Kotlin-on-the-JVM developer, tester and reviewer roles for the crew-core build loop, and the Maven and Gradle conventions they follow.",
   "author": {
     "name": "myszon01"
