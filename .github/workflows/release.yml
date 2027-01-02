@@ -1,6 +1,7 @@
 name: Release
 
-# Push a tag like v0.2.0 on main to release one npm package per pack per target (see README → Releasing).
+# Push a tag like v0.2.0 on main to release, for every pack, its source package and one npm package per target
+# (see README → Releasing).
 # Packages are *staged* on npm by default and go live once a maintainer approves them with 2FA
 # (`npm run approve`). Run manually for a dry run. The root package is private and never published.
 
@@ -54,6 +55,9 @@ jobs:
             fi
           done
           exit $status
+      - name: Every pack's source package is at the same version
+        if: github.ref_type == 'tag'
+        run: node scripts/source-package.mjs --check
       - id: list
         run: echo "list=$(node scripts/packages.mjs)" >> "$GITHUB_OUTPUT"
 
