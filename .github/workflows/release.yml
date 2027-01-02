@@ -2,9 +2,10 @@ name: Release
 
 # Push a tag like v0.2.0 on main to release, for every pack, its source package and one npm package per target
 # (see README → Releasing).
-# Packages are *staged* on npm by default and go live once a maintainer approves them with 2FA
-# (`npm run approve`). Run manually for a dry run; a real manual run is refused except on main. The root package
-# is private and never published.
+# Packages are *published* on npm by default, with the NPM_TOKEN of the `npm` environment: pushing the tag is the
+# approval. With the variable NPM_PUBLISH_MODE=stage they are staged instead, and go live once a maintainer
+# approves them with 2FA (`npm run approve`). Run manually for a dry run, which publishes nothing; a real manual
+# run is refused except on main. The root package is private and never published.
 #
 # Two stages, as in agent-hangar: `prepare` and `pack` check, test and build with no npm credential and no
 # id-token, so install scripts and tests never run next to them; `publish` runs no `npm ci` and no package script,
@@ -141,15 +142,15 @@ jobs:
         with:
           name: ${{ steps.name.outputs.artifact }}
           path: artifacts
-      - name: npm with staged publishing
+      - name: npm 12 (publish and stage)
         # An exact version: this job holds the token.
         run: npm install -g npm@12.2.3 --ignore-scripts
-      - name: Stage on npm (or publish, if NPM_PUBLISH_MODE=publish)
+      - name: Publish on npm (or stage, if NPM_PUBLISH_MODE=stage)
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-          # "stage" (default): upload without 2FA; a maintainer approves with `npm run approve`.
-          # "publish": go live immediately; needs a token (or trusted publisher) allowed to publish.
-          MODE: ${{ vars.NPM_PUBLISH_MODE || 'stage' }}
+          # "publish" (default): go live at once; needs a token (or trusted publisher) allowed to publish.
+          # "stage": upload without 2FA; a maintainer approves with `npm run approve`.
+          MODE: ${{ vars.NPM_PUBLISH_MODE || 'publish' }}
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry-run }}
         run: |
           tgz=$(ls ./artifacts/*.tgz)
@@ -177,6 +178,7 @@ jobs:
           # (from npm.access in the pack's bundle.json; "public" by default).
           flags=""
           note=""
+          # A dry run passes --dry-run to whichever command runs, publish or stage: nothing is uploaded.
           if [ "$DRY_RUN" = true ]; then flags="--dry-run"; note="(dry run) "; fi
           $cmd "$tgz" $flags
           if [ "$MODE" = stage ]; then
