@@ -229,6 +229,10 @@ A release publishes, for every pack:
 **Release steps** (in this order; Hangar Crew is released before Agent Hangar, which pins each pack's source
 package by the sha512 of its published tarball):
 
+0. Once, before the first release: in the repository's Settings → Environments, create the environment `npm`.
+   Under deployment branches and tags, allow the tag pattern `v*` and the branch `main`. Add the `NPM_TOKEN`
+   secret to it, then delete the repository-level `NPM_TOKEN`, so only the publish jobs, on a release tag or
+   `main`, can read it. Until it's moved, the repository secret still works.
 1. Merge the version pull request into `main` (not needed for `v0.1.0`: everything is at 0.1.0 already).
 2. Only then create the tag, **on `main`**, from a fresh pull: `git switch main && git pull && git tag v0.1.0 &&
    git push origin v0.1.0`. Never tag a pull request's branch, or tag before the merge.
@@ -260,7 +264,7 @@ also kept as a workflow artifact) and **stages** it on npm with `npm stage publi
 private until you approve them with 2FA:
 
 ```bash
-npm install -g npm@12 && npm login
+npm install -g npm@12.2.3 && npm login
 npm run approve                  # or: npm run approve -- --dry-run, npm run approve -- 0.2.0
 ```
 
